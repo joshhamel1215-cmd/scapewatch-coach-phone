@@ -3136,6 +3136,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       if (sh !== lastOvHtml) { ov.innerHTML = sh; lastOvHtml = sh; }
       return;
     }
+    if (MOBILE && !cfg.collapsed) { if (lastOvHtml) { ov.innerHTML = ''; lastOvHtml = ''; } return; }   // phone: the panel's "Do this" list covers it; marks come back when the panel is folded
     const showBd = cfg.showBadges && cfg.sidecar === false;   // with the row info on, the step numbers live there instead
     const live = assign(lastPlan, readQueue()) || [];
     let html = '';
@@ -3303,7 +3304,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   function drawHud() {
     const h = $('hud');
-    if (!cfg.showHud || !lastQueue || !sess) { h.style.display = 'none'; return; }
+    if (!cfg.showHud || !lastQueue || !sess || (MOBILE && !cfg.collapsed)) { h.style.display = 'none'; return; }
     const q = lastQueue, st = sess.walk;
     let html = '';
     if (sess.raidingNow && sess.raid) {
