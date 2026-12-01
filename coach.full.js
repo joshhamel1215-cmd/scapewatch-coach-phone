@@ -3111,6 +3111,16 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     });
   })();
   let lastOvHtml = '';
+  // phone: is the middle of this row inside every scrolling box around it (the queue list) and the screen?
+  function inView(el) {
+    const r = el.getBoundingClientRect(), cy = r.top + r.height / 2;
+    if (cy < 0 || cy > window.innerHeight) return false;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const st = getComputedStyle(p); if (!/(auto|scroll|hidden)/.test(st.overflowY)) continue;
+      const b = p.getBoundingClientRect(); if (cy < b.top || cy > b.bottom) return false;
+    }
+    return true;
+  }
   function drawBadges() {
     const ov = $('ov');
     if (!lastPlan) { ov.innerHTML = ''; lastOvHtml = ''; return; }
@@ -3128,7 +3138,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           const x = all.find(y => y.label === nm || optName(y) === nm.replace(/^(\[[^\]]*\]\s*)+/, '').trim());
           if (!x) return;
           const isPick = x === pick, dq = isPick ? null : planDelta(x);
-          const lbl = isPick ? `★ Coach pick${x.lucky ? ' · lucky' : ''}` : (dq === null ? '' : deltaTxt(dq) === 'same' ? '≈ same' : deltaTxt(dq) + '/h');
+          const lbl = isPick ? `★ Coach pick${x.lucky ? ' · lucky' : ''}` : (dq === null ? '' : deltaTxt(dq) === 'same' ? '≈ same as pick' : deltaTxt(dq) + ' vs pick');
           if (!lbl) return;
           sh += `<div class="shk${isPick ? ' on' : ''}" style="left:${Math.round(b.left)}px;top:${Math.round(b.top)}px;width:${Math.round(b.width)}px;height:${Math.round(b.height)}px"><span>${esc(lbl)}</span></div>`;
         });
@@ -3204,6 +3214,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const qs = Math.round(Math.max(22, Math.min(32, r.height * 0.62)));
         const pkChip = pkSug ? (() => { const lv = (m.row || []).find(x => optKey(x) === optKey(pkSug.opt.src)); return `<span class="pks" title="${esc(pkSug.why + (lv && !lv.selected ? `\n(The quest option is the ${POS[lv.pos] || ''} one.)` : ''))}">P?</span>`; })() : '';
         const inRow = MOBILE && cx < 150;   // phone: not enough room left of the queue
+        if (inRow && !inView(m.o.rowEl)) return;   // scrolled out of the queue list: don't spill over the game's bottom bar
         if (inRow) html += `<div class="qrow in" style="left:${Math.round(r.left + 2)}px;top:${cy}px;--qs:${qs}px">${circle}${rrChip}</div>`;
         else if (qlab || boxes || circle || rrChip || pkChip) html += `<div class="qrow" style="left:${cx}px;top:${cy}px;--qs:${qs}px">${qlab}${pkChip}${rrChip}${boxes}${circle}</div>`;
         minTop = Math.min(minTop, r.top); colLeft = colLeft === null ? r.left : Math.min(colLeft, r.left);
@@ -3220,6 +3231,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           const done = false;
           const cx = Math.round(Number.isFinite(qLeft) ? qLeft : r.left - 8), cy = Math.round(r.top + r.height / 2);
           const inRow = MOBILE && cx < 150;
+          if (inRow && !inView(row[0].rowEl)) continue;
           html += `<div class="qrow${inRow ? ' in' : ''}" style="left:${inRow ? Math.round(r.left + 2) : cx}px;top:${cy}px;--qs:${Math.round(Math.max(22, Math.min(32, r.height * 0.62)))}px"><div class="bd big ${done ? 'ok' : pr.kind === 'up' ? 'wait upq' : 'wait'}" title="${esc(pr.why)}">P<small>${esc(small)}</small></div></div>`;
         }
       }
