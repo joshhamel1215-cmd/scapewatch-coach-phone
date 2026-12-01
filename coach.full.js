@@ -43,7 +43,7 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '1.21-phone' }),
+      getManifest: () => ({ version: '2.0-phone' }),
       onMessage: { addListener() {} },
       sendMessage(msg) {
         // desktop notifications -> the phone's own notification (only if allowed), else nothing
@@ -349,7 +349,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     collectionValue: 300, invSlots: 36, showSummary: true, locks: {}, combat: true, followClicks: true, showBankTags: true, sidecar: true, foodMin: 100, restockBoost: 1.5, dropsTier: 'Feeble', dropsMob: null, dropsMissing: false, showHud: true, hudMode: MOBILE ? 'top' : 'queue', hudPos: null,
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
-    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true };
+    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true };
   let cfg = { ...DEFAULTS };
   let DATA = null;
   let lastSlots = null, activeQuests = new Set();
@@ -815,7 +815,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const name = ownText(r.querySelector('.dash-q-name')) || txt(r.querySelector('.dash-q-name')); if (!name) return;
         const subs = [...((r.querySelector('.dash-q-sub') || {}).children || [])].map(txt);
         let pct = null, secs = null;
-        for (const t of subs) { const m = t.match(/^(?:(\d+)%\s*·\s*)?(?:(\d+)h\s*)?(\d+)m$/); if (m) { pct = m[1] ? Number(m[1]) : null; secs = ((Number(m[2]) || 0) * 60 + Number(m[3])) * 60; } }
+        for (const t of subs) { const m = t.match(/^(?:(\d+)%\s*·\s*)?(?:(\d+)h\s*)?(?:(\d+)m)?$/); if (m && (m[2] || m[3])) { pct = m[1] ? Number(m[1]) : null; secs = ((Number(m[2]) || 0) * 60 + (Number(m[3]) || 0)) * 60; } }
         const estEl = [...r.querySelectorAll('.dash-q-rate span')].find(x => !x.className), calEl = r.querySelector('.dash-cal-dn,.dash-cal-up');
         const e = { xp: firstNum(txt(r.querySelector('.dash-q-xp'))), pct, secs, est: estEl ? firstNum(txt(estEl)) : null, cal: calEl ? firstNum(txt(calEl)) : null };
         const key = dashKey(name); q[key] = e;
@@ -1029,7 +1029,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (!bank.items || !bank.t || !DATA || !DATA.food) return null;
     return Object.entries(bank.items).reduce((a, [id, q]) => a + (DATA.food[id] && DATA.food[id].kind === 'food' ? q : 0), 0);
   }
-  function toPlanOption(o, levels, travel, raw) {   // raw = the plain model (no corrections from your measurements)
+  let gameF = {};   // phone 2.0: per-skill correction from the game's own Dashboard numbers
+  function toPlanOption(o, levels, travel, raw, noGame) {   // raw = the plain model (no corrections from your measurements)
     const p = parseName(o.name);
     if (!p || !p.verb) return null;
     const vig = (levels.vigor && levels.vigor.lvl) || 1;
@@ -1046,7 +1047,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const myS = levels.slay && levels.slay.lvl;
       if (cfg.combat === false) { low = true; note = 'Combat is off (⚔ on the Plan tab)'; }
       else if (foodLow) { low = true; note = `Only ${bf} food in the bank (keep ${cfg.foodMin}+) — restock with Fish/Cook before more Slay`; }
-      else if (myS && r.mb.slayReq && myS - r.mb.slayReq >= 10 && !(o.lucky && luckyGap('kill', mobTier(p.what), levels) !== null && luckyGap('kill', mobTier(p.what), levels) <= (cfg.luckyTiers || 0))) { low = true; note = `Mob is Slay ${r.mb.slayReq}, ${myS - r.mb.slayReq} under your Slay ${myS} — not worth it, reroll`; }
+      else if (myS && r.mb.slayReq && myS - r.mb.slayReq >= 10 && !(o.lucky && (cfg.luckyMinTier > 0 ? (p.tier ?? mobTier(p.what)) >= cfg.luckyMinTier : luckyGap('kill', mobTier(p.what), levels) !== null && luckyGap('kill', mobTier(p.what), levels) <= (cfg.luckyTiers || 0)))) { low = true; note = `Mob is Slay ${r.mb.slayReq}, ${myS - r.mb.slayReq} under your Slay ${myS} — not worth it, reroll`; }
       const uq = r.mb.drops || [];
       if (o.col && uq.length) {   // only the monster's unique drops count (shared and common drops are ignored)
         const miss = o.col.have >= o.col.total ? [] : uq.filter(d => !col[d.key]);
@@ -1095,6 +1096,18 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       }
     }
     if (!node) return null;
+    // phone 2.0: the game's Dashboard shows its own time (and skilling XP) for every picked task. Use those as-is, and
+    // scale the other options of the same skill by how far the model was off — solid numbers from the first tap.
+    let gameUsed = null;
+    if (!raw && !noGame && cfg.gameNumbers !== false && dash.queue && Date.now() - dash.t < 6 * 3600e3) {
+      const g = dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`], gf = gameF[p.verb];
+      if (g && g.secs > 0 && secs > 0) { const f = g.secs / secs; secs = g.secs; perUnit *= f; gameUsed = 'game'; }
+      else if (gf && gf.t) { secs *= gf.t; perUnit *= gf.t; gameUsed = 'skill'; }
+      if (p.verb !== 'kill') {
+        if (g && g.xp > 0 && xp > 0) { const f = g.xp / xp; xp = g.xp; if (xpFull) xpFull *= f; gameUsed = 'game'; }
+        else if (gf && gf.x) { xp *= gf.x; if (xpFull) xpFull *= gf.x; }
+      }
+    }
     // the game's own Dashboard numbers for this task (exact XP incl. all bonuses; kills show Slay XP), when seen
     const dq = dash.queue && dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`];
     const gameNote = '';
@@ -1130,8 +1143,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const bk = bankLegs(skill, p.qty, node, travel);
     // 1.17: a lucky task within cfg.luckyTiers tiers of the best you can do in that skill is always picked
     const lGap = o.lucky ? luckyGap(skill, p.verb === 'kill' ? mobTier(p.what) : tierN, levels) : null;
-    const autoLucky = !!(o.lucky && cfg.luckyTiers > 0 && lGap !== null && lGap <= cfg.luckyTiers && !(p.verb === 'kill' && (cfg.combat === false || foodLow)));
-    return { label: o.name, autoLucky, luckyGap: lGap, tierGap: tGap, tierF, src: o, rowSig: o.rowSig, node, secs, perUnit, qty: p.qty, xp, slayXp: slay, wxp,
+    const lTier = p.verb === 'kill' ? (p.tier !== null && p.tier !== undefined ? p.tier : mobTier(p.what)) : tierN;
+    const lRule = cfg.luckyMinTier > 0 ? (lTier !== null && lTier !== undefined && lTier >= cfg.luckyMinTier)   // phone 2.0: lucky at T4+ is always picked
+      : (cfg.luckyTiers > 0 && lGap !== null && lGap <= cfg.luckyTiers);
+    const autoLucky = !!(o.lucky && lRule && !(p.verb === 'kill' && (cfg.combat === false || foodLow)));
+    return { label: o.name, gameUsed, autoLucky, luckyGap: lGap, tierGap: tGap, tierF, src: o, rowSig: o.rowSig, node, secs, perUnit, qty: p.qty, xp, slayXp: slay, wxp,
       bankSecs: bk.secs, bankTrips: bk.loads, end: bk.end, via: bk.via, bankWalks: bk.walks, lucky: o.lucky, quest: !!o.quest, low, skill, note, colNote, colMiss, matShort, qxp, qNote, lump: qw,
       xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN,
       gameNote, scrollStop, qk: o.questStep && o.questName ? o.questName.toLowerCase() : null, qn: o.questStep ? o.questStep.n : null, qm: o.questStep ? o.questStep.m : null, qName: o.questName || null, qFuture: !!(o.questStep && o.questStep.future) };
@@ -1587,6 +1603,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     .sk:hover{opacity:.85;background:var(--fill2)}
     .sk.on{opacity:1;background:var(--sel);box-shadow:inset 0 0 0 1px rgba(255,255,255,.55)}
     ol{margin:0;padding:0;list-style:none}
+    .dothis{background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px;box-shadow:inset 0 0 0 1.5px var(--gold)}
+    .dothis .dh{font-weight:700;color:var(--gold);margin-bottom:4px}
+    .dothis li{padding:5px 0;border-top:.5px solid var(--sep);font-size:13px}.dothis li:first-child{border-top:0}
+    .dothis .dn{display:inline-block;min-width:52px;color:var(--l2);font-weight:600}
+    .dothis .dm{font-size:11px;color:var(--l3);margin-top:4px}
 
     /* ---- Plan: summary card ---- */
     .sum{background:var(--card);border-radius:12px;padding:12px 14px 0;margin-bottom:8px}
@@ -1719,6 +1740,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     /* quick-pick boxes: one per option, left of the step circle; click = make it the plan's pick */
     .qrow{position:fixed;transform:translate(-100%,-50%);display:flex;align-items:center;gap:6px;z-index:2147483646;pointer-events:none}
     .qrow .bd.big{position:static;transform:none}
+    .shk{position:fixed;box-sizing:border-box;border-radius:10px;pointer-events:none;z-index:2147483646}
+    .shk.on{box-shadow:0 0 0 3px #30d158,0 0 18px rgba(48,209,88,.45)}
+    .shk span{position:absolute;right:56px;top:-11px;padding:2px 9px;border-radius:999px;font:700 12px/18px var(--font);white-space:nowrap;background:#2c2c2e;color:#ffb3a8;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+    .shk.on span{background:#30d158;color:#04210f}
     .qrow.in{transform:translate(0,-50%)}
     .qrow.in .bd.big{opacity:.92}
     .ql{all:unset;box-sizing:border-box;pointer-events:auto;cursor:pointer;max-width:150px;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:9px;font:600 11.5px/15px var(--font);white-space:nowrap;
@@ -1957,6 +1982,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const fmt = s => `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, '0')}s`;
   const dur = s => (s < 60 ? '<1m' : s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 60)}m`);
   const POS = ['1st', '2nd', '3rd', '4th'];
+  // phone: the game's "pick one" list puts the picked option on top, so counting is confusing — name the option instead
+  const optName = o => String((o && (o.label || o.name)) || '').replace(/^(\[[^\]]*\]\s*)+/, '').trim();
+  const pickTxt = (o, pos) => (MOBILE ? `Switch to ${optName(o)}` : `Pick ${POS[pos] || 'marked'}`);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const cap = s => s[0].toUpperCase() + s.slice(1);
   const icon = s => `<img src="/assets/icons/skills/${s}.png" alt="${s.slice(0, 2)}" title="${cap(s)}">`;
@@ -2047,6 +2075,17 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (sess && sess.raidingNow && sess.raid) html += `<div class="status good sl" style="color:var(--purple)">In a raid (${cap(sess.raid.s)} +${k(sess.raid.xp)} XP) — counted as working, the queue waits</div>`;
     html += todo ? `<div class="status todo sl">${todo} slot${todo > 1 ? 's' : ''} to change</div>`
                  : '<div class="status good sl">Your queue matches the plan</div>';
+    if (MOBILE && todo) {   // phone: just the moves to make, in plain words
+      const lines = [];
+      chosen.order.forEach((o, i) => {
+        const L = live[i]; if (!L || L.done) return;
+        const bits = [];
+        if (!L.o.selected) bits.push(`switch to <b>${esc(optName(o))}</b>${o.lucky ? ' (lucky)' : ''}`);
+        if (L.pos !== i + 1) bits.push(`move it to spot <b>${i + 1}</b>`);
+        if (bits.length) lines.push(`<li><span class="dn">Task ${L.pos}</span> ${bits.join(', then ')}</li>`);
+      });
+      if (lines.length) html += `<div class="dothis"><div class="dh">Do this</div><ol>${lines.join('')}</ol><div class="dm">Tap a task in the game to open its list — the Coach's pick is marked there.</div></div>`;
+    }
     html += '<ol class="cp">';
     let prev = start;
     chosen.order.forEach((o, i) => {
@@ -2056,7 +2095,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const sel = L ? L.o.selected : o.src.selected, pos = L ? L.pos : o.slotNo, oi = L ? L.o.pos : o.src.pos;
       const done = L ? L.done : false;
       const dead = (chosen.questDead || []).includes(o), wasted = (chosen.wasted || []).includes(o);
-      const act = done ? 'Set' : [pos === i + 1 ? '' : `Move ${pos} → ${i + 1}`, sel ? '' : `Pick ${POS[oi] || 'marked'}`].filter(Boolean).join(' · ');
+      const act = done ? 'Set' : [pos === i + 1 ? '' : `Move ${pos} → ${i + 1}`, sel ? '' : pickTxt(o, oi)].filter(Boolean).join(' · ');
       const tags = (o.lucky ? (o.autoLucky ? `<span class="tag lucky" title="${esc(`Lucky and ${o.luckyGap ? o.luckyGap + ' tier' + (o.luckyGap > 1 ? 's' : '') + ' under' : 'at'} your best — always picked (within ${cfg.luckyTiers} tiers, ⚙ to change)`)}">Lucky · always</span>` : '<span class="tag lucky">Lucky</span>') : '') +
         (o.qk || o.quest ? (() => { const on = o.qk ? lastQuestPtr[o.qk] : null; const st = o.qn ? `${o.qn}/${o.qm}` : ''; const onTxt = on && o.qn && on !== o.qn ? ` · on ${on}` : '';
           const tip = `${o.qName || 'Quest'}: this task is step ${st || '?'}${on ? `, you're on step ${on}` : ''}${dead ? ' — no reward here (step already done earlier in this plan, or earlier steps aren\'t in it)' : ''}${o.qNote ? '\n' + o.qNote : ''}`;
@@ -3017,6 +3056,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         <label>Tier focus: each tier under your best counts this % less (0 = off)</label><input type="number" step="1" min="0" max="25" id="tfc" value="${cfg.tierFocus ?? 5}">
         <label>Focus skills: each tier under your best counts this % less (0 = same as above)</label><input type="number" step="5" min="0" max="40" id="ftf" value="${cfg.focusTierFocus ?? 15}">
         <label>Discover only counts when you hold a treasure scroll</label><input type="checkbox" id="dns" ${cfg.discoverNeedsScroll !== false ? 'checked' : ''}>
+        <label>Always pick lucky tasks at this tier or higher (0 = use the rule below)</label><input type="number" step="1" min="0" max="10" id="lmt" value="${cfg.luckyMinTier ?? 4}">
         <label>Always pick lucky tasks within this many tiers of your best (0 = off)</label><input type="number" step="1" min="0" max="10" id="lkt" value="${cfg.luckyTiers ?? 3}">
         <label>Keep this many credits in reserve</label><input type="number" step="5" min="0" max="5000" id="crs" value="${cfg.creditReserve || 0}">
         <label>Desktop notifications</label><input type="checkbox" id="nt" ${cfg.notify ? 'checked' : ''}>
@@ -3042,6 +3082,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       bind('tfc', 'tierFocus', el => Math.max(0, Math.min(25, Number(el.value) || 0)));
       bind('ftf', 'focusTierFocus', el => Math.max(0, Math.min(40, Number(el.value) || 0)));
       bind('dns', 'discoverNeedsScroll', el => el.checked);
+      bind('lmt', 'luckyMinTier', el => Math.max(0, Math.min(10, Math.round(Number(el.value) || 0))));
       bind('lkt', 'luckyTiers', el => Math.max(0, Math.min(10, Math.round(Number(el.value) || 0))));
       bind('nt', 'notify', el => el.checked);
       bind('sd', 'sound', el => el.checked);
@@ -3073,6 +3114,28 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function drawBadges() {
     const ov = $('ov');
     if (!lastPlan) { ov.innerHTML = ''; lastOvHtml = ''; return; }
+    // phone 2.0: the game's "Task N · pick one" list is open — hide the queue marks and tag the Coach's pick on its card
+    const sheet = document.getElementById('uq-sheet');
+    if (sheet && sheet.getBoundingClientRect().height > 40) {
+      let sh = '';
+      const n = Number((txt(sheet.querySelector('.uq-sheet-title')).match(/Task\s*(\d+)/i) || [])[1]);
+      const qq = readQueue(), slotOpts = n ? qq.slots[n - 1] : null;
+      const pick = slotOpts && lastPlan.chosen.order.find(o => o.rowSig === slotOpts[0].rowSig);
+      if (pick) {
+        const all = (lastSlots && lastSlots.find(sl => sl.includes(pick))) || [pick];
+        sheet.querySelectorAll('.uq-sheet-card').forEach(card => {
+          const nm = txt(card.querySelector('.tt-name')); const b = card.getBoundingClientRect(); if (!nm || b.height < 10) return;
+          const x = all.find(y => y.label === nm || optName(y) === nm.replace(/^(\[[^\]]*\]\s*)+/, '').trim());
+          if (!x) return;
+          const isPick = x === pick, dq = isPick ? null : planDelta(x);
+          const lbl = isPick ? `★ Coach pick${x.lucky ? ' · lucky' : ''}` : (dq === null ? '' : deltaTxt(dq) === 'same' ? '≈ same' : deltaTxt(dq) + '/h');
+          if (!lbl) return;
+          sh += `<div class="shk${isPick ? ' on' : ''}" style="left:${Math.round(b.left)}px;top:${Math.round(b.top)}px;width:${Math.round(b.width)}px;height:${Math.round(b.height)}px"><span>${esc(lbl)}</span></div>`;
+        });
+      }
+      if (sh !== lastOvHtml) { ov.innerHTML = sh; lastOvHtml = sh; }
+      return;
+    }
     const showBd = cfg.showBadges && cfg.sidecar === false;   // with the row info on, the step numbers live there instead
     const live = assign(lastPlan, readQueue()) || [];
     let html = '';
@@ -3109,7 +3172,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         // big step-number circle left of the queue: green = this row is set right, yellow = move it here / pick another option
         const pkSug = cfg.parking !== false && lastPark.park.find(u => u.slot.includes(o));   // 1.20: park = suggestion only
         const upq = false;
-        const hint = m.done ? '' : (!m.o.selected && m.o.pos !== undefined ? `pick ${POS[m.o.pos] || ''}` : '');
+        const hint = m.done ? '' : (!m.o.selected && m.o.pos !== undefined ? (MOBILE ? 'switch' : `pick ${POS[m.o.pos] || ''}`) : '');
         const cx = Math.round(Number.isFinite(qLeft) ? qLeft : r.left - 8), cy = Math.round(r.top + r.height / 2);
         const circle = cfg.sidecar !== false ? `<div class="bd big ${m.done ? 'ok' : ''}${upq ? ' upq' : ''}" title="${esc(o.label)}${act && !m.done ? ' — ' + act : ''}${upq ? '\nDrag this row above the New Tasks bar: ' + esc((lastPark.unpark.find(u => u.slot.includes(o)) || {}).why || '') : ''}">${i + 1}${hint ? `<small>${esc(hint)}</small>` : ''}</div>` : '';
         const slot = (lastSlots && lastSlots.find(sl => sl.includes(o))) || [o];
@@ -3476,10 +3539,24 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => m.kills >= 10).map(([n, m]) => [n, Math.round(m.secs / m.kills)]));
     const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quest || '') + (o.questStep ? o.questStep.n + (o.questStep.future ? 'f' : '') : '') + (o.col ? o.col.have : '')).join('')).sort(), start.name, q.current && q.current.questStep ? q.current.questName + q.current.questStep.n : '', lvSig, mobSig,
       cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
-      (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false]);
+      (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
     if (sig !== lastQueueSig) {
       const prevRows = lastQueueSig ? JSON.parse(lastQueueSig)[0] : null;
       lastQueueSig = sig;
+      gameF = {};
+      if (dash.queue && Date.now() - dash.t < 6 * 3600e3) {
+        const smp = {};
+        [q.current, ...q.slots.flat()].filter(o => o && o.selected).forEach(o => {
+          const p = parseName(o.name); if (!p) return;
+          const g = dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`]; if (!g) return;
+          const po = toPlanOption(o, skills, travel, false, true); if (!po) return;
+          const s2 = smp[p.verb] = smp[p.verb] || { t: [], x: [] };
+          if (g.secs > 0 && po.secs > 0) s2.t.push(g.secs / po.secs);
+          if (p.verb !== 'kill' && g.xp > 0 && po.xp > 0) s2.x.push(g.xp / po.xp);
+        });
+        const med = a => { if (!a.length) return null; const b = a.slice().sort((x, y) => x - y); return Math.min(3, Math.max(0.33, b[b.length >> 1])); };
+        for (const [v, s2] of Object.entries(smp)) gameF[v] = { t: med(s2.t), x: med(s2.x) };
+      }
       const allSlots = q.slots.map((opts, i) => opts.map(o => { const po = toPlanOption(o, skills, travel); if (po) { po.slotNo = i + 1; po.parked = !!o.parked; } return po; }).filter(Boolean)).filter(s => s.length);
       const live = new Set(q.slots.map(s => s[0].rowSig));
       if (cfg.locks) for (const k2 of Object.keys(cfg.locks)) if (!live.has(k2) && !(q.current && q.current.rowSig === k2)) delete cfg.locks[k2];   // slot is gone: forget its lock
