@@ -299,13 +299,15 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         }
         return pk;
       };
-      const rnd = () => slots.map(s => Math.floor(Math.random() * s.length));
+      // phone 2.0: a fixed-seed shuffle, so the same queue always gets the same answer (no flip-flopping between taps)
+      let seed = 2463534242; const rand = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
+      const rnd = () => slots.map(s => Math.floor(rand() * s.length));
       let bestPure = null;
-      for (let r = 0; r < 8; r++) { const pk = climb(c => c.score, r ? rnd() : slots.map(() => 0)); const c = ev(pk); if (!bestPure || c.score > bestPure.score) bestPure = c; }
+      for (let r = 0; r < 24; r++) { const pk = climb(c => c.score, r ? rnd() : slots.map(() => 0)); const c = ev(pk); if (!bestPure || c.score > bestPure.score) bestPure = c; }
       const thr = bestPure.score * (1 - tol);
       const flagObj = c => (c.score >= thr ? 1e6 * c.flags + c.score : c.score - 1e9);
       const flagStart = slots.map(s => { const f = s.findIndex(o => o.lucky || o.quest); return f >= 0 ? f : 0; });
-      for (let r = 0; r < 6; r++) climb(flagObj, r ? rnd() : flagStart);
+      for (let r = 0; r < 12; r++) climb(flagObj, r ? rnd() : flagStart);
       cands = [...seen.values()]; evFn = ev;
     }
     cands.sort((a, b) => b.score - a.score);
@@ -3255,6 +3257,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       lastSlots.forEach(sl => sl.forEach(x => { info[optKey(x.src)] = { s: x.node.w / lastPlan.travel.speed, nb: NO_BANK.includes(x.skill) }; }));
       const picks = new Set(lastPlan.chosen.order.map(o => optKey(o.src)));
       readQueue().slots.forEach(sl => sl.forEach(o => {
+        if (MOBILE && o.rowEl && !inView(o.rowEl)) return;
         const inf = info[optKey(o)]; if (!inf || !o.el) return;
         const r = o.el.getBoundingClientRect();
         if (r.width < 6 || r.height < 6 || getComputedStyle(o.el).visibility === 'hidden') return;
