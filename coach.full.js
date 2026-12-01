@@ -1024,7 +1024,12 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     // 1.19: per kill, damage dealt = the mob's life: 0.5× to your combat skill + 0.2× Life + 0.2× Dodge/Defend = 0.9 × life,
     // plus Spirit XP on every kill (it was missing, so unmeasured monsters looked worse than they are). Slay XP is separate.
     const spirit = typeof mb.spirit === 'number' ? mb.spirit : Math.floor((mb.life || 20) / 2);
-    return { mb, secPerKill: mb.life * cfg.secPerHp, xpPerKill: mb.life * 0.9 + spirit, slayPerKill: mb.slay, measured: false };
+    // phone 2.0: scale the estimate by how far it was off on the monsters you HAVE measured (10+ kills) — the plain
+    // estimate came out at about half the real combat XP, which made every unmeasured fight look worse than it is
+    const est = m2 => m2.life * 0.9 + (typeof m2.spirit === 'number' ? m2.spirit : Math.floor((m2.life || 20) / 2));
+    const rs = Object.entries(mobStats).filter(([n2, s2]) => s2 && s2.kills >= 10 && s2.combat > 0 && DATA.mob[n2]).map(([n2, s2]) => (s2.combat / s2.kills) / est(DATA.mob[n2])).sort((x, y) => x - y);
+    const kf = rs.length ? Math.min(3, Math.max(0.5, rs[rs.length >> 1])) : 1;
+    return { mb, secPerKill: mb.life * cfg.secPerHp, xpPerKill: (mb.life * 0.9 + spirit) * kf, slayPerKill: mb.slay, measured: false, kf };
   }
   // food in the bank (cooked fish etc.). null = bank not read yet
   function bankFoodTotal() {
