@@ -3332,7 +3332,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const hrs = r.secPerKill / per / 3600, val = miss.reduce((a, d) => a + d.p * (isUpgrade(d.id) ? 4 : 1), 0) / r.secPerKill;
       out.push({ m, miss, up, hrs, kills: 1 / per, val: val * (sl - (m.slayReq || 1) >= 10 ? (up.length ? 0.4 : 0.1) : 1), low: sl - (m.slayReq || 1) >= 10, measured: r.measured });
     }
-    return out.sort((a, b) => b.val - a.val);
+    // monsters 10+ levels under you only show up when they drop something better than what you own, and come last
+    return out.filter(x => !x.low || x.up.length).sort((a, b) => (a.low - b.low) || (b.val - a.val));
   }
   const raidList = () => (DATA.raids || []).filter(r => r.req <= ((lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1)).map(r => { const miss = r.rare.filter(d => !owned[d.id]); return { r, miss, up: miss.filter(d => isUpgrade(d.id)), runs: miss.length ? 1 / miss.reduce((a, d) => a + d.p, 0) : 0 }; }).filter(x => x.miss.length);
 
@@ -3387,7 +3388,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const itemImg = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="">`;
   function tipsHtml() {
     const tt = toolTips(), ch = chaseList().slice(0, 6), rl = raidList();
-    const names = l => l.slice(0, 4).map(d => esc(d.name)).join(', ') + (l.length > 4 ? ` +${l.length - 4} more` : '');
+    const names = l => l.slice(0, 4).map(d => { const f = toolFam(d.id); return (f ? `T${f.t} ` : '') + esc(d.name); }).join(', ') + (l.length > 4 ? ` +${l.length - 4} more` : '');
     let h = '<div class="sec" style="margin-top:0">Daily tools</div>';
     if (!tt.have.length) h += '<div class="m">You don\'t have the Lucky Stamp, Bounty Seal or Master\'s Writ yet (or your bank hasn\'t been read). They come from the Mastery trial quests.</div>';
     else if (!lastPlan) h += '<div class="m">Waiting for your queue.</div>';
