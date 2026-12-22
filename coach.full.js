@@ -3,6 +3,23 @@
 if(window.__swCoach){const h0=document.getElementById("sw-coach-host");if(h0){h0.style.display="";}return;}
 
 // ===== shim.js =====
+// 2.1: cloud sharing. Talks only to api.github.com, and only to the coach's "devices" folder in the repo you connected.
+function swcCloud(msg) {
+  const repo = String(msg.repo || ''), path = String(msg.path || ''), method = msg.method === 'PUT' ? 'PUT' : 'GET';
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^(|devices|devices\/[A-Za-z0-9_-]+\.json)$/.test(path)) return Promise.resolve({ status: 0, err: 'bad request' });
+  const isFile = /\.json$/.test(path);
+  return fetch('https://api.github.com/repos/' + repo + (path ? '/contents/' + path : ''), {
+    method, cache: 'no-store', credentials: 'omit',
+    headers: { Authorization: 'Bearer ' + msg.token, Accept: isFile && method === 'GET' ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    body: method === 'PUT' ? JSON.stringify(msg.body) : undefined
+  }).then(async r => {
+    let j = null; try { j = await r.json(); } catch (e) { /* empty answer */ }
+    if (!path && j) j = { private: j.private };                                       // connecting: all we need to know
+    else if (method === 'PUT') j = null;
+    else if (Array.isArray(j)) j = j.map(f => ({ name: f.name, sha: f.sha }));
+    return { status: r.status, json: j };
+  }).catch(e => ({ status: 0, err: String(e.message || e) }));
+}
 // Scapewatch Coach (phone bookmarklet): stands in for the Chrome extension APIs.
 // Saved data lives in this browser's IndexedDB for play.scapewatch.com (its own database, separate from the game's).
 const chrome = (function () {
@@ -43,9 +60,10 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '2.0-phone' }),
+      getManifest: () => ({ version: '2.1.0-phone' }),
       onMessage: { addListener() {} },
-      sendMessage(msg) {
+      sendMessage(msg, cb) {
+        if (msg && msg.type === 'swc-cloud') { swcCloud(msg).then(r => cb && cb(r)); return; }
         // desktop notifications -> the phone's own notification (only if allowed), else nothing
         try {
           if (msg && msg.type === 'swc-notify' && window.Notification && Notification.permission === 'granted') new Notification('Scapewatch Coach: ' + (msg.title || ''), { body: msg.message || '' });
@@ -351,7 +369,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     collectionValue: 300, invSlots: 36, showSummary: true, locks: {}, combat: true, followClicks: true, showBankTags: true, sidecar: true, foodMin: 100, restockBoost: 1.5, dropsTier: 'Feeble', dropsMob: null, dropsMissing: false, showHud: true, hudMode: MOBILE ? 'top' : 'queue', hudPos: null,
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
-    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true };
+    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true,
+    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLucky: false, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
   let cfg = { ...DEFAULTS };
   let DATA = null;
   let lastSlots = null, activeQuests = new Set();
@@ -377,7 +396,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     save: () => { set({ swCoach: cfg }); queueSync('cfg'); },
     saveSession: () => set({ swSession: sess, swMobs: mobStats }),
     saveLog: () => set({ swLog: log }),
-    saveCol: () => { set({ swCol: col, swColCounts: colCounts, swColRolls: colRolls, swColSrc: colSrc }); queueSync('col'); },
+    saveCol: () => { set({ swCol: col, swColCounts: colCounts, swColRolls: colRolls, swColSrc: colSrc, swColOff: colOff }); queueSync('col'); },
     saveQuests: () => { set({ swQuests: questsDone }); queueSync('quests'); },
     saveFood: () => set({ swFood: food }),
     saveBank: () => set({ swBank: bank }),
@@ -394,11 +413,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   //     to this one. Each computer remembers what it already merged from the other (swPeers), so merging the same or a
   //     newer backup again never counts anything twice.
   let devId = null, peers = {}, syncState = { ok: null, t: 0, err: '', dev: null }, syncTimer = null, syncCfgT = 0, applyingSync = false;
-  const SYNC_SKIP = new Set(['v', 'pos', 'hudPos', 'collapsed', 'tab', 'statsTab', 'showSettings', 'textScale', 'hudScale', 'locks', 'sidecarShift', 'scrollHeld', 'syncOn']);
+  const SYNC_SKIP = new Set(['v', 'pos', 'hudPos', 'collapsed', 'tab', 'statsTab', 'showSettings', 'textScale', 'hudScale', 'locks', 'sidecarShift', 'scrollHeld', 'syncOn', 'hudMode', 'size', 'secPerHp', 'lvSeen', 'unlocked', 'dropsTier', 'dropsMob', 'dropsMissing', 'bankQ']);
+  let cfgSig = null;   // 2.1: only a change to a shared setting makes this device's settings the newest
   const SYNC_CHUNK = 7000;
   function queueSync(why) {
-    if (applyingSync || !devId || cfg.syncOn === false) return;
-    if (why === 'cfg') { syncCfgT = Date.now(); set({ swSyncCfgT: syncCfgT }); }
+    if (applyingSync || !devId) return;
+    if (why === 'cfg') { const sg = JSON.stringify(sharedCfg()); if (sg === cfgSig) return; cfgSig = sg; syncCfgT = Date.now(); set({ swSyncCfgT: syncCfgT }); }
+    cst.dirty = true;
+    if (cloudOn() || cfg.syncOn === false) return;   // the cloud repo replaces Chrome sync once it's connected
     clearTimeout(syncTimer); syncTimer = setTimeout(pushSync, 20000);   // at most one write per 20 s of changes (Chrome limits sync writes)
   }
   function syncPayload() {
@@ -420,7 +442,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     } catch (e) { syncState.ok = false; syncState.err = String(e.message || e); }
   }
   function pullSync() {
-    if (cfg.syncOn === false) return;
+    if (cfg.syncOn === false || cloudOn()) return;
     try {
       chrome.storage.sync.get(null, all => {
         if (chrome.runtime.lastError) { syncState.ok = false; syncState.err = chrome.runtime.lastError.message; return; }
@@ -434,7 +456,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           if (r.cfgT > syncCfgT && r.cfg) { cfg = { ...cfg, ...r.cfg }; syncCfgT = r.cfgT; set({ swCoach: cfg, swSyncCfgT: syncCfgT }); changed = true; }
           else if (syncCfgT > (r.cfgT || 0)) need = true;
           const rc = new Set(r.col || []); let addC = 0;
-          for (const k2 of rc) if (!col[k2]) { col[k2] = 1; addC++; }
+          for (const k2 of rc) if (!col[k2] && !colOff[k2]) { colOn(k2); addC++; }
           if (addC) { set({ swCol: col }); changed = true; }
           if (Object.keys(col).some(k2 => col[k2] && !rc.has(k2))) need = true;
           let addQ = 0;
@@ -456,17 +478,166 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     }
     return a;
   }
+  // ---------- 2.1: cloud sharing (your own private GitHub repo) ----------
+  // Every device writes ONE file, devices/<device id>.json, and reads the others'. Nobody writes anyone else's file, so
+  // nothing gets overwritten; counts go through mergeBackup(), which replaces a device's earlier numbers with its newest
+  // ones, so nothing is counted twice. The key stays in this browser: it is never in backups, settings sync or the files.
+  let cloud = { repo: '', token: '', name: '', joined: false, seen: {}, sig: '', devs: {}, lastPull: 0, lastPush: 0 };
+  const cst = { busy: false, err: '', ok: null, next: 0, dirty: false, form: {}, got: '' };
+  const cloudOn = () => !!(cloud.repo && cloud.token);
+  const saveCloud = () => set({ swCloud: cloud });
+  const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+  const DEV_RE = /^[A-Za-z0-9_-]{4,40}$/;
+  function hashStr(s) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); }
+  const b64 = s => { const u = new TextEncoder().encode(s); let o = ''; for (let i = 0; i < u.length; i += 8192) o += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(o); };
+  function cloudCall(method, path, body, cred) {
+    const c = cred || cloud;
+    return new Promise(res => {
+      let done = false; const fin = r => { if (!done) { done = true; res(r || { status: 0, err: 'no answer' }); } };
+      setTimeout(() => fin({ status: 0, err: 'timed out' }), 45000);
+      try { chrome.runtime.sendMessage({ type: 'swc-cloud', repo: c.repo, token: c.token, method, path, body }, r => { void (chrome.runtime && chrome.runtime.lastError); fin(r); }); } catch (e) { fin({ status: 0, err: String(e.message || e) }); }
+    });
+  }
+  function cloudErr(r, what) {
+    const s = r.status;
+    if (s === 401) return 'GitHub says the key is wrong or has expired. Make a new one and connect again.';
+    if (s === 403) return 'GitHub refused. Check that the key has "Contents: Read and write" for this repo.';
+    if (s === 404) return "GitHub can't find that repo with this key. Check the name and that the key covers it.";
+    if (s === 0) return `Couldn't reach GitHub (${r.err || 'offline'}).`;
+    return `GitHub error ${s} while ${what}.`;
+  }
+  function sharedCfg() { const o = {}; for (const k2 of Object.keys(cfg).sort()) if (!SYNC_SKIP.has(k2) && k2 !== 'phoneHook') o[k2] = cfg[k2]; return o; }
+  function cloudPayload() {
+    const mine = l => (l || []).filter(x => !x._d);
+    const { items, equipped, eqKnown, eqT, t, unknownQty } = bank;
+    return { app: 'scapewatch-coach', cloud: 1, ver: chrome.runtime.getManifest().version, swDev: devId, name: cloud.name, t: Date.now(),
+      swOwn: ownCounts(), swLog: mine(log), swTrack: { tasks: mine(track.tasks), walks: mine(track.walks) }, swOffers: { list: mine(offers.list).slice(-1200) }, swTips: mine(tipLog),
+      swCol: col, swColOff: colOff, swColCounts: colCounts, swColRolls: colRolls, swColSrc: colSrc, swQuests: questsDone, swOwned: owned,
+      swBank: { items, equipped, eqKnown, eqT, t, unknownQty }, cfgT: syncCfgT, cfg: sharedCfg() };
+  }
+  function applyPeer(d) {
+    if (!d || d.app !== 'scapewatch-coach' || !d.cloud || !DEV_RE.test(d.swDev || '') || d.swDev === devId) return [];
+    applyingSync = true;
+    try {
+      const rep2 = mergeBackup(d);
+      if (d.cfg && typeof d.cfg === 'object' && d.cfgT > syncCfgT) {
+        for (const [k2, v] of Object.entries(d.cfg)) if (k2 in DEFAULTS && !SYNC_SKIP.has(k2) && k2 !== 'phoneHook') cfg[k2] = v;
+        syncCfgT = d.cfgT; cfgSig = JSON.stringify(sharedCfg()); set({ swCoach: cfg, swSyncCfgT: syncCfgT }); rep2.push('settings');
+      }
+      cloud.devs[d.swDev] = { name: String(d.name || 'Device').slice(0, 40), t: d.t || 0, ver: String(d.ver || '').slice(0, 20) };
+      return rep2;
+    } finally { applyingSync = false; }
+  }
+  async function cloudSync(force) {
+    if (!cloudOn() || cst.busy || !DATA || !sess) return;
+    cst.busy = true; if (force) render(true);
+    try {
+      const L = await cloudCall('GET', 'devices');
+      let files = [];
+      if (L.status === 200 && Array.isArray(L.json)) files = L.json.filter(f => f && /\.json$/.test(f.name));
+      else if (L.status !== 404) throw new Error(cloudErr(L, 'reading'));
+      if (!cloud.joined && files.some(f => f.name !== devId + '.json')) syncCfgT = 0;   // joining: the other device's settings win
+      let news = [];
+      for (const f of files) {
+        const id = f.name.replace(/\.json$/, ''); if (id === devId || cloud.seen[id] === f.sha || !DEV_RE.test(id)) continue;
+        const r = await cloudCall('GET', 'devices/' + f.name);
+        if (r.status !== 200) throw new Error(cloudErr(r, 'reading'));
+        if (!r.json || r.json.swDev !== id) continue;   // not a Coach file, or one that isn't what its name says
+        news = news.concat(applyPeer(r.json)); cloud.seen[id] = f.sha; saveCloud();
+      }
+      cloud.lastPull = Date.now();
+      if (news.length) { cst.got = news.join(', '); lastQueueSig = ''; }
+      const me = files.find(f => f.name === devId + '.json');
+      const p = cloudPayload(), sig = hashStr(JSON.stringify({ ...p, t: 0 }));
+      const due = force || cst.dirty || !me || Date.now() - cloud.lastPush > (MOBILE ? 4 : 20) * 60e3;
+      if (due && (sig !== cloud.sig || !me)) {
+        cst.dirty = false;
+        const put = sha => cloudCall('PUT', 'devices/' + devId + '.json', { message: `${cloud.name || 'device'} ${new Date().toISOString().slice(0, 16)}`, content: b64(JSON.stringify(p)), ...(sha ? { sha } : {}) });
+        let w = await put(me && me.sha);
+        if (w.status === 409 || w.status === 422) {   // someone wrote to the repo in between: read our file's id again and retry once
+          const L2 = await cloudCall('GET', 'devices'); const m2 = Array.isArray(L2.json) && L2.json.find(f => f.name === devId + '.json');
+          w = await put(m2 && m2.sha);
+        }
+        if (w.status !== 200 && w.status !== 201) { cst.dirty = true; throw new Error(cloudErr(w, 'saving')); }
+        cloud.sig = sig; cloud.lastPush = Date.now();
+      }
+      cloud.joined = true; cst.ok = true; cst.err = ''; cst.next = Date.now() + (MOBILE ? 2 : 5) * 60e3; saveCloud();
+    } catch (e) { cst.ok = false; cst.err = String(e.message || e); cst.next = Date.now() + 10 * 60e3; }
+    cst.busy = false;
+    if (lastQueueSig === '') { try { tick(); } catch (e) { /* ignore */ } }
+    if (force || ['log', 'tips'].includes(cfg.tab)) render();
+  }
+  async function cloudConnect() {
+    const f = cst.form, repo = String(f.repo ?? cloud.repo).trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), token = String(f.token || cloud.token || '').trim();
+    if (!REPO_RE.test(repo)) { flash('Type the repo as yourname/reponame.'); return; }
+    if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(token)) { flash("That doesn't look like a GitHub key (it starts with github_pat_)."); return; }
+    flash('Checking with GitHub…');
+    const r = await cloudCall('GET', '', null, { repo, token });
+    if (r.status !== 200 || !r.json) { cst.err = cloudErr(r, 'checking'); cst.ok = false; render(true); return; }
+    if (r.json.private !== true) { cst.err = 'That repo is public. Use a private one, so your data stays yours.'; cst.ok = false; render(true); return; }
+    const same = cloud.repo === repo;
+    cloud = { ...cloud, repo, token, name: String(f.name || cloud.name || (MOBILE ? 'Phone' : 'Computer')).slice(0, 40), ...(same ? {} : { joined: false, seen: {}, sig: '', devs: {}, lastPull: 0, lastPush: 0 }) };
+    cst.form = {}; cst.err = ''; saveCloud();
+    await cloudSync(true);
+    flash(cst.ok ? 'Connected. This device now shares what it learns.' : cst.err);
+  }
+  const ago = t => (!t ? 'never' : Date.now() - t < 90e3 ? 'just now' : dur((Date.now() - t) / 1000) + ' ago');
+  function cloudHtml() {
+    const inp = (id, ph, v, type) => `<input class="cin" id="${id}" type="${type || 'text'}" autocomplete="off" spellcheck="false" placeholder="${ph}" value="${esc(v)}">`;
+    const err = cst.err ? `<div class="status todo" style="font-weight:500">${esc(cst.err)}</div>` : '';
+    if (!cloudOn()) return `<div class="sec">Share between your devices</div>
+      <div class="m">Each device saves what it learns to a private GitHub repo of yours and reads what the others saved. Do this once per device, starting with the computer that has your best settings.</div>${err}
+      <div class="m" style="margin-top:8px"><b>1.</b> <a class="lnk" target="_blank" rel="noopener noreferrer" href="https://github.com/new?name=scapewatch-coach-data&visibility=private">Make the repo</a> and set it to Private (first device only).</div>
+      <div class="m"><b>2.</b> <a class="lnk" target="_blank" rel="noopener noreferrer" href="https://github.com/settings/personal-access-tokens/new?name=Scapewatch%20Coach&contents=write">Make a key</a>. Choose "Only select repositories", pick that repo, and give it Contents: Read and write.</div>
+      <div class="m"><b>3.</b> Paste both here.</div>
+      ${inp('clRepo', 'yourname/scapewatch-coach-data', cst.form.repo ?? '')}${inp('clTok', 'key (github_pat_…)', cst.form.token ?? '', 'password')}${inp('clName', MOBILE ? 'Phone' : 'name for this device, e.g. Home PC', cst.form.name ?? '')}
+      <div style="margin-top:6px"><button class="btn" id="clGo">Connect</button></div>`;
+    const devs = Object.entries(cloud.devs).sort((a, b) => b[1].t - a[1].t);
+    return `<div class="sec">Share between your devices</div>${err}
+      <div class="m">${cst.busy ? 'Syncing…' : cst.ok === false ? 'Not syncing right now. It tries again by itself.' : 'On.'} Saved ${ago(cloud.lastPush)}, checked the others ${ago(cloud.lastPull)}.${cst.got ? ` Last new data: ${esc(cst.got)}.` : ''}</div>
+      <table>${`<tr><td><b>${esc(cloud.name)}</b> (this device)</td><td>${ago(cloud.lastPush)}</td></tr>` + devs.map(([, d]) => `<tr><td>${esc(d.name)}</td><td>${ago(d.t)}</td></tr>`).join('')}</table>
+      ${devs.length ? '' : '<div class="m">No other device yet. Connect the next one with the same repo and a key.</div>'}
+      <div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="clNow">Sync now</button><button class="btn" id="clOff">Disconnect this device</button></div>
+      <div class="m" style="margin-top:4px">Repo: ${esc(cloud.repo)}. The key is stored only in this browser${MOBILE ? ", in the game page's storage" : ''}.</div>`;
+  }
+
+  // ---------- 2.1: items you've ever owned (read from the bank and worn gear) ----------
+  let owned = {}, colOff = {}, tipLog = [];
+  const colOn = key => { col[key] = Math.max(Date.now(), (colOff[key] || 0) + 1); };
+  const colDrop = key => { delete col[key]; colOff[key] = Date.now(); };
+  function mergeCol(rc, ro) {   // newest say-so wins, so un-ticking on one device sticks on the others
+    let n = 0;
+    for (const [k2, v] of Object.entries(rc || {})) { const on = Number(v) || 1; if (v && on > (colOff[k2] || 0)) { if (!col[k2]) n++; if (!(col[k2] >= on)) col[k2] = on; } }
+    for (const [k2, v] of Object.entries(ro || {})) { if (v >= (col[k2] || 0)) delete col[k2]; if (!(colOff[k2] >= v)) colOff[k2] = v; }
+    return n;
+  }
+  function isCommon(id) {
+    if (!DATA.common) { const s = DATA.common = new Set(); for (const a of Object.values(DATA.act)) for (const x of a.list) { [x.id, x.out, x.input, ...(x.mats || []).map(m => m.id)].forEach(i => i && s.add(i)); } }
+    return DATA.common.has(id) || !!DATA.food[id] || /_potion|_arrow$|_missile$|^gold$|^bloodcoins$|^treasure_|^raw_/.test(id);
+  }
+  function noteOwned() {
+    let n = 0; const now = Math.floor(Date.now() / 1000);
+    for (const id of [...Object.keys(bank.items || {}), ...Object.values(bank.equipped || {})]) if (id && !owned[id] && !isCommon(id)) { owned[id] = now; n++; }
+    if (n) { set({ swOwned: owned }); cst.dirty = true; }
+    return n;
+  }
+  function tickFromOwned() {   // owning a monster's unique drop checks it off, unless you or the game's log said no
+    const names = [];
+    for (const m of Object.values(DATA.mob)) for (const d of m.drops || []) if (owned[d.id] && !col[d.key] && !colOff[d.key]) { colOn(d.key); names.push(d.name); }
+    if (names.length) { store.saveCol(); lastQueueSig = ''; flash(`Bank: checked off ${names.length === 1 ? names[0] : names.length + ' drops you own'}`); }
+  }
   const cloneJ = x => JSON.parse(JSON.stringify(x || {}));
   // this computer's own counts = everything minus what was merged in from other computers
   function ownCounts() {
     const mobs = cloneJ(mobStats), fd = cloneJ(food);
-    for (const p of Object.values(peers)) { addTree(mobs, p.mobs, -1); addTree(fd, p.food, -1); }
+    const rt = cloneJ({ endBank: (track.route || {}).endBank || {}, procBank: (track.route || {}).procBank || {} });
+    for (const p of Object.values(peers)) { addTree(mobs, p.mobs, -1); addTree(fd, p.food, -1); addTree(rt, p.route, -1); }
     for (const [k2, m] of Object.entries(mobs)) if (!m || !m.kills) delete mobs[k2];
-    return { mobs, food: fd };
+    return { mobs, food: fd, route: rt };
   }
-  function mergeList(mine, theirs, key, cap, newestFirst) {
-    const seen = new Set(mine.map(key)), out = mine.slice(); let added = 0;
-    for (const x of theirs || []) { const k2 = key(x); if (!seen.has(k2)) { seen.add(k2); out.push(x); added++; } }
+  function mergeList(mine, theirs, key, cap, newestFirst, from) {
+    const seen = new Set(mine.map(key)), out = mine.slice(); let added = 0;   // from = the device these came from (2.1), so they aren't sent on as our own
+    for (const x of theirs || []) { const k2 = key(x); if (!seen.has(k2)) { seen.add(k2); out.push(from && !x._d ? { ...x, _d: from } : x); added++; } }
     out.sort((a, b) => newestFirst ? (b.t || b.start || 0) - (a.t || a.start || 0) : (a.t || 0) - (b.t || 0));
     return { list: newestFirst ? out.slice(0, cap) : out.slice(-cap), added };
   }
@@ -476,27 +647,29 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     // counts: replace what we merged from that computer last time with its newest own counts
     const theirs = d.swOwn || { mobs: d.swMobs || {}, food: d.swFood || {} };
     const old = peers[from] || { mobs: {}, food: {} };
-    addTree(mobStats, old.mobs, -1); addTree(food, old.food, -1);
-    addTree(mobStats, theirs.mobs, 1); addTree(food, theirs.food, 1);
+    track.route = track.route || { endBank: { y: 0, n: 0 }, procBank: { y: 0, n: 0 }, log: [] };
+    addTree(mobStats, old.mobs, -1); addTree(food, old.food, -1); addTree(track.route, old.route, -1);
+    addTree(mobStats, theirs.mobs, 1); addTree(food, theirs.food, 1); addTree(track.route, theirs.route, 1);
     for (const [k2, m] of Object.entries(mobStats)) if (!m || !m.kills) delete mobStats[k2];
-    peers[from] = { mobs: cloneJ(theirs.mobs), food: cloneJ(theirs.food), t: Date.now(), saved: d.saved || null };
+    peers[from] = { mobs: cloneJ(theirs.mobs), food: cloneJ(theirs.food), route: cloneJ(theirs.route), t: Date.now(), saved: d.saved || null };
     const kills = sum(Object.values(theirs.mobs || {}).map(m => m.kills || 0)) - sum(Object.values(old.mobs || {}).map(m => m.kills || 0));
     if (kills) rep2.push(`${kills > 0 ? '+' : ''}${kills} kills`);
     // lists: add what this computer doesn't have yet
-    const L = mergeList(log, d.swLog, e => String(e.start), 60, true); log = L.list; if (L.added) rep2.push(`${L.added} sessions`);
+    const L = mergeList(log, d.swLog, e => String(e.start), 60, true, from); log = L.list; if (L.added) rep2.push(`${L.added} sessions`);
     const tr = d.swTrack || {}; track.tasks = track.tasks || []; track.walks = track.walks || [];
-    const T1 = mergeList(track.tasks, tr.tasks, x => x.t + '|' + x.s + '|' + x.n, 600, true); track.tasks = T1.list; if (T1.added) rep2.push(`${T1.added} measured tasks`);
-    const T2 = mergeList(track.walks, tr.walks, x => x.t + '|' + x.raw, 200, true); track.walks = T2.list;
-    if (tr.route && track.route) { for (const k2 of ['endBank', 'procBank']) if (tr.route[k2] && !track.route[k2]) track.route[k2] = tr.route[k2]; } else if (tr.route && !track.route) track.route = tr.route;
-    const O = mergeList(offers.list, (d.swOffers || {}).list, x => x.t + '|' + x.v + '|' + x.w + '|' + x.n, 3000, false); offers.list = O.list; if (O.added) rep2.push(`${O.added} task offers`);
+    const T1 = mergeList(track.tasks, tr.tasks, x => x.t + '|' + x.s + '|' + x.n, 600, true, from); track.tasks = T1.list; if (T1.added) rep2.push(`${T1.added} measured tasks`);
+    const T2 = mergeList(track.walks, tr.walks, x => x.t + '|' + x.raw, 200, true, from); track.walks = T2.list;
+    const TL = mergeList(tipLog, d.swTips, x => x.t + '|' + x.k, 400, true, from); tipLog = TL.list; set({ swTips: tipLog });
+    let no = 0; for (const [k2, v] of Object.entries(d.swOwned || {})) { if (!owned[k2]) no++; if (!(owned[k2] <= v)) owned[k2] = v; } if (no) { rep2.push(`${no} unlocked items`); set({ swOwned: owned }); }
+    const O = mergeList(offers.list, (d.swOffers || {}).list, x => x.t + '|' + x.v + '|' + x.w + '|' + x.n, 3000, false, from); offers.list = O.list; if (O.added) rep2.push(`${O.added} task offers`);
     // collection, quests: union; counts the game showed: the higher one
-    let nc = 0; for (const [k2, v] of Object.entries(d.swCol || {})) if (v && !col[k2]) { col[k2] = v; nc++; } if (nc) rep2.push(`${nc} collection items`);
+    const nc = mergeCol(d.swCol, d.swColOff); if (nc) rep2.push(`${nc} collection items`);
     for (const [k2, v] of Object.entries(d.swColCounts || {})) colCounts[k2] = colCounts[k2] && typeof colCounts[k2] === 'object' && typeof v === 'object' ? (sum(Object.values(v)) > sum(Object.values(colCounts[k2])) ? v : colCounts[k2]) : (colCounts[k2] === undefined ? v : (typeof v === 'number' && v > colCounts[k2] ? v : colCounts[k2]));
     for (const [k2, v] of Object.entries(d.swColRolls || {})) if (!(colRolls[k2] >= v)) colRolls[k2] = v;
     for (const [k2, v] of Object.entries(d.swColSrc || {})) if (!colSrc[k2]) colSrc[k2] = v;
     let nq = 0; for (const [k2, v] of Object.entries(d.swQuests || {})) if (!questsDone[k2]) { questsDone[k2] = v; nq++; } if (nq) rep2.push(`${nq} finished quests`);
     // bank / Dashboard readings: whichever is newer
-    if (d.swBank && (d.swBank.t || 0) > (bank.t || 0)) { bank = d.swBank; rep2.push('newer bank reading'); }
+    if (d.swBank && (d.swBank.t || 0) > (bank.t || 0)) { bank = { ...d.swBank, start: bank.start || null }; rep2.push('newer bank reading'); }
     if (d.swDash && (d.swDash.t || 0) > (dash.t || 0)) dash = { ...dash, ...d.swDash };
     computeCalib();
     set({ swPeers: peers, swDash: dash }); store.saveSession(); store.saveLog(); store.saveCol(); store.saveBank(); store.saveQuests(); store.saveFood(); store.saveTrack(); store.saveOffers();
@@ -536,7 +709,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const normAct = t => String(t || '').replace(/^(\[[^\]]*\]\s*)+/, '').trim().toLowerCase();
   async function loadData() {
     const get = f => fetch('/shared/data/' + f, { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-    const [mobs, nodes, items, ...acts] = await Promise.all([get('mobs.json'), get('nodes.json'), get('items.json'), ...SKILLS.map(s => get('activities/' + s + '.json'))]);
+    const [mobs, nodes, items, raidsJ, ...acts] = await Promise.all([get('mobs.json'), get('nodes.json'), get('items.json'), get('raids.json'), ...SKILLS.map(s => get('activities/' + s + '.json'))]);
     const itemName = {}, gear = {}, foodInfo = {};
     if (items) {
       const list = Array.isArray(items) ? items : Array.isArray(items.items) ? items.items : Object.entries(items.items || items).map(([id, v]) => (v && typeof v === 'object' ? { id, ...v } : null)).filter(Boolean);
@@ -606,7 +779,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const arr = Array.isArray(t) ? t : Array.isArray(t.table) ? t.table : Array.isArray(t.levels) ? t.levels : Array.isArray(t.xp) ? t.xp : null;
       if (arr && arr.length > 50) { xpTable = arr.map(v => (typeof v === 'number' ? v : v && (v.xp || v.totalXP || v.total))); break; }
     }
-    return { act, mob, itemName, prettify, gear, food: foodInfo, recipe, xpTable };
+    const raids = Object.values((raidsJ && raidsJ.raids) || {}).filter(r => r && r.dropTable && (r.dropTable.rare || []).length)
+      .map(r => ({ id: r.id, name: r.name, tier: r.tier, req: r.slayLevelRequired || 1, rare: r.dropTable.rare.map(d => ({ id: d.itemId, name: itemName[d.itemId] || prettify(d.itemId), p: 1 / (d.oneInChance || 100) })) }));
+    return { act, mob, raids, itemName, prettify, gear, food: foodInfo, recipe, xpTable };
   }
 
   // ---------- scraping (read-only) ----------
@@ -651,6 +826,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const rolls = all.match(/([\d,]+)\s*loot rolls?/);
     return {
       name, where: cleanWhere(lines[0] || ''),
+      tool: Object.keys(TOOLS).find(t => TOOLS[t].re.test(all)) || null,
       lucky: o.classList.contains('lucky') || /This task is lucky/.test(all),
       selected: isSelEl(o),
       optIndex: o.dataset.optionIndex !== undefined ? Number(o.dataset.optionIndex) : null,
@@ -888,7 +1064,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return null;
   }
   function setOwned(d, on) { // shared drops change together, like in the game's log
-    for (const x of d.siblings || [d]) { if (on) col[x.key] = 1; else delete col[x.key]; }
+    for (const x of d.siblings || [d]) { if (on) colOn(x.key); else colDrop(x.key); }
     store.saveCol();
   }
   function markItem(mobKey, itemText, qty, source) {
@@ -956,7 +1132,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       });
       if (owned.filter(Boolean).length !== have) continue;   // can't read it reliably: leave your list alone
       let changed = false;
-      mb.allDrops.forEach((d, i) => { const want = owned[i] ? 1 : 0; if (!!col[d.key] !== !!want) { changed = true; if (want) col[d.key] = 1; else delete col[d.key]; } });
+      mb.allDrops.forEach((d, i) => { const want = owned[i] ? 1 : 0; if (!!col[d.key] !== !!want) { changed = true; if (want) colOn(d.key); else colDrop(d.key); } });
       if (changed) { store.saveCol(); lastQueueSig = ''; found++; }
     }
     if (found) flash(`Collection log synced (${found} monster${found > 1 ? 's' : ''} updated)`);
@@ -976,8 +1152,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       if (rm && colRolls[mk] !== num(rm[1])) { colRolls[mk] = num(rm[1]); changed++; }
       cells.forEach((c, i) => {
         const d = mb.allDrops.find(x => x.id === c.id) || mb.allDrops[i]; if (!d) return;
-        if (c.on && !col[d.key]) { col[d.key] = 1; changed++; }
-        else if (!c.on && col[d.key]) { delete col[d.key]; changed++; }
+        if (c.on && !col[d.key]) { colOn(d.key); changed++; }
+        else if (!c.on && col[d.key]) { colDrop(d.key); changed++; }
       });
     });
     if (changed) { store.saveCol(); lastQueueSig = ''; }
@@ -992,14 +1168,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     for (const line of text.split(/\n+/)) {
       const m = line.match(/^\s*([^:]+):\s*(.*)$/); if (!m) continue;
       const mb = DATA.mob[m[1].trim().toLowerCase()]; if (!mb) { bad.push(m[1].trim()); continue; }
-      mb.allDrops.forEach(d => delete col[d.key]);
+      mb.allDrops.forEach(d => { if (col[d.key]) colDrop(d.key); });
       mobs++;
       for (const raw of m[2].split(',')) {
         const it = raw.trim(); if (!it) continue;
         const q = it.match(/^(.*?)\s*[x×]\s*(\d+)$/);
         const nm = normItem(q ? q[1] : it), qty = q ? Number(q[2]) : 1;
         const d = mb.allDrops.find(x => normItem(x.name) === nm && x.qty === qty) || mb.allDrops.find(x => normItem(x.name) === nm);
-        if (d) { col[d.key] = 1; if (d.unique) items++; } else bad.push(`${mb.name}: ${it}`);
+        if (d) { colOn(d.key); if (d.unique) items++; } else bad.push(`${mb.name}: ${it}`);
       }
     }
     store.saveCol(); lastQueueSig = '';
@@ -1050,6 +1226,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       secs = p.qty * r.secPerKill; perUnit = r.secPerKill;
       xp = p.qty * r.xpPerKill;
       slay = p.qty * r.slayPerKill;
+      if (o.lucky) { slay *= 2; xp *= 1.35; }   // 2.1: 2x Slay XP, 2x XP in the combat skill you train (about a third of the kill's combat XP)
       const fpk = foodPerKill(p.what); if (fpk !== null) foodUse = p.qty * fpk;
       const myS = levels.slay && levels.slay.lvl;
       if (cfg.combat === false) { low = true; note = 'Combat is off (⚔ on the Plan tab)'; }
@@ -1548,12 +1725,81 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
 
   // ---------- alerts ----------
-  function alertOnce(key, title, message) {
+  function alertOnce(key, title, message, phoneKind) {
     if (alerted.has(key)) return;
     alerted.add(key);
     if (cfg.sound) beep();
     if (cfg.notify) { try { chrome.runtime.sendMessage({ type: 'swc-notify', title, message }); } catch (e) { /* ignore */ } }
     flash(title + ': ' + message);
+    if (phoneKind) phonePush(phoneKind, title, message);
+  }
+  // 1.22: phone alerts. The Coach posts a short message to YOUR ntfy.sh topic (free phone app) and/or a Discord webhook.
+  // Nothing is sent to the game. Only goes out while this Chrome tab is open on the game.
+  const lastPhone = {};
+  const phoneOn = () => !!((cfg.phoneTopic || '').trim() || (cfg.phoneHook || '').trim());
+  function phonePush(kind, title, message) {
+    if (!phoneOn()) return;
+    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: !!cfg.phoneLucky, test: true }[kind];
+    if (!want) return;
+    const now = Date.now(), gap = kind === 'test' ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes
+    if (lastPhone[kind] && now - lastPhone[kind] < gap) return;
+    lastPhone[kind] = now;
+    try {
+      chrome.runtime.sendMessage({ type: 'swc-phone', topic: (cfg.phoneTopic || '').trim(), hook: (cfg.phoneHook || '').trim(), title: 'Scapewatch: ' + title, message, high: kind === 'low' || kind === 'idle' }, r => {
+        void chrome.runtime.lastError;
+        if (kind === 'test') flash(r && r.ok ? 'Test sent — check your phone.' : 'Test failed: ' + ((r && r.err) || 'no answer from the extension'));
+      });
+    } catch (e) { /* ignore */ }
+  }
+  // 1.22: "your queue is out of order" text — when rows still need moving/picking for cfg.fixMin minutes straight
+  let fixSince = 0;
+  function fixSteps() {
+    const c = lastPlan.chosen, live = lastLive || [];
+    return c.order.map((o, i) => {
+      const m = live[i]; if (!m || m.done) return null;
+      const bits = [];
+      if (m.pos !== i + 1) bits.push(`move ${m.pos}→${i + 1}`);
+      if (!m.o.selected) { const sl = lastSlots && lastSlots.find(x => x.includes(o)); const w = sl && whyPick(o, sl); bits.push(`pick ${POS[m.o.pos] || ''}${w && !w.tie ? ` (${w.tag.split(' ')[0]})` : ''}`); }
+      return `${i + 1}. ${shortName(o.label)} — ${bits.join(', ')}`;
+    }).filter(Boolean);
+  }
+  function rerollLine() {
+    if (!lastPlan) return '';
+    const rows = rerollList().filter(r => rerollVerdict(r).v === 'worth').sort((a, b) => b.gain - a.gain)
+      .map(r => lastPlan.chosen.order.findIndex(o => o.rowSig === r.sig) + 1).filter(n => n > 0);
+    return rows.length ? `\n↻ Worth rerolling: row${rows.length > 1 ? 's' : ''} ${rows.join(', ')}` : '';
+  }
+  function checkFix() {
+    if (!lastPlan || !lastLive) { fixSince = 0; return; }
+    const steps = fixSteps();
+    if (!steps.length) { fixSince = 0; return; }
+    if (!fixSince) fixSince = Date.now();
+    if (Date.now() - fixSince < (cfg.fixMin ?? 2) * 60e3) return;
+    const key = 'fix|' + lastPlan.chosen.order.map(o => o.label).join('>');
+    if (alerted.has(key)) return;
+    alerted.add(key);
+    phonePush('fix', `Queue needs fixing (${steps.length} row${steps.length > 1 ? 's' : ''})`, steps.slice(0, 6).join('\n') + (steps.length > 6 ? `\n+${steps.length - 6} more` : '') + rerollLine());
+  }
+  // 1.22: tab title shows time left and rows to fix, so you can see it from the taskbar / Remote Desktop
+  let baseTitle = null, ourTitle = null;
+  function setTitle() {
+    if (document.title !== ourTitle) baseTitle = document.title;
+    if (cfg.tabTitle === false) { if (ourTitle !== null && document.title === ourTitle) document.title = baseTitle; ourTitle = null; return; }
+    const r = runwaySecs(), todo = (lastLive || []).filter(m => m && !m.done).length;
+    const low = r !== null && cfg.runwayWarnMin > 0 && r < cfg.runwayWarnMin * 60;
+    const bits = [];
+    if (sess && sess.idleSince && Date.now() - sess.idleSince > 30000) bits.push('💤 Idle');
+    if (low) bits.push('⚠ Queue ' + dur(r)); else if (r !== null) bits.push('⏱' + dur(r).replace(' ', ''));
+    if (todo) bits.push('✎' + todo);
+    const t = bits.length ? bits.join(' · ') + ' | ' + (baseTitle || 'Scapewatch') : baseTitle;
+    if (t !== null && t !== document.title) document.title = t;
+    ourTitle = t;
+  }
+  // 1.22: actual XP/hr this session (working + walking), to hold up against the plan's estimate
+  function actualRate() {
+    if (!sess) return null;
+    const t = sum(sess.active) + (sess.walkSecs || 0);
+    return t > 600 ? sum(sess.gained) / t * 3600 : null;
   }
   let actx = null;
   function beep() {
@@ -1719,6 +1965,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     .btn.mini{padding:1px 7px;font-size:11px}
     .logc{background:var(--card);border-radius:10px;padding:8px 10px;margin-bottom:6px}
     .set{display:grid;grid-template-columns:1fr 90px;gap:7px 8px;align-items:center;padding:10px 4px;border-top:.5px solid var(--sep);margin-top:10px;font-size:12px}
+    .set input[type=text]{grid-column:1/-1;width:100%;box-sizing:border-box;background:var(--fill);color:var(--l1);border:0;border-radius:6px;padding:4px 6px;font:12px var(--font)}
     .set input[type=number],.set select{width:80px;background:var(--fill);color:var(--l1);border:0;border-radius:6px;padding:3px 6px;font:12px var(--font)}
     .ovr{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card);border-radius:10px;padding:8px 12px;margin-bottom:4px;cursor:pointer}
     .ovr input{accent-color:var(--green);width:16px;height:16px;flex:0 0 auto;order:2}
@@ -1747,12 +1994,15 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     /* quick-pick boxes: one per option, left of the step circle; click = make it the plan's pick */
     .qrow{position:fixed;transform:translate(-100%,-50%);display:flex;align-items:center;gap:6px;z-index:2147483646;pointer-events:none}
     .qrow .bd.big{position:static;transform:none}
+    .why{pointer-events:auto;cursor:help;white-space:nowrap;padding:2px 6px;border-radius:9px;background:rgba(28,28,30,.88);color:#f2c75c;border:1px solid #c9a34a;font:700 10px/1.2 var(--font);flex:0 0 auto}.why.tie{color:#9aa3bf;border-color:#48484a}
     .shk{position:fixed;box-sizing:border-box;border-radius:10px;pointer-events:none;z-index:2147483646}
     .shk.on{box-shadow:0 0 0 3px #30d158,0 0 18px rgba(48,209,88,.45)}
     .shk span{position:absolute;right:56px;top:-11px;padding:2px 9px;border-radius:999px;font:700 12px/18px var(--font);white-space:nowrap;background:#2c2c2e;color:#ffb3a8;box-shadow:0 2px 8px rgba(0,0,0,.5)}
     .shk.on span{background:#30d158;color:#04210f}
     .qrow.in{transform:translate(0,-50%)}
     .qrow.in .bd.big{opacity:.92}
+    .tip{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--sep)}.sec+.tip{border-top:0}.tip>img{width:26px;height:26px;flex:0 0 auto;image-rendering:pixelated}.tip>div{min-width:0;flex:1}
+    .cin{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid var(--sep);background:var(--fill);color:var(--l1);font:13px var(--font)}.lnk{color:#5eb0ff}
     .ql{all:unset;box-sizing:border-box;pointer-events:auto;cursor:pointer;max-width:150px;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:9px;font:600 11.5px/15px var(--font);white-space:nowrap;
         color:#9ecbff;background:rgba(28,28,30,.9);box-shadow:inset 0 0 0 1.5px rgba(10,132,255,.75),0 4px 12px rgba(0,0,0,.45)}
     .ql span{overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -1806,7 +2056,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
 </style>
   <div class="p" id="panel">
     <div class="h"><b>Coach</b><button id="gear" title="Settings">⚙</button><button id="min" title="Collapse">–</button></div>
-    <div class="tabs" id="tabs"><button data-t="plan">Plan</button><button data-t="goals">Goals</button><button data-t="xp">XP</button><button data-t="mobs">Mobs</button><button data-t="drops">Drops</button><button data-t="bank">Bank</button><button data-t="ov">Overlay</button><button data-t="log">Stats</button></div>
+    <div class="tabs" id="tabs"><button data-t="plan">Plan</button><button data-t="tips">Tips</button><button data-t="goals">Goals</button><button data-t="xp">XP</button><button data-t="mobs">Mobs</button><button data-t="drops">Drops</button><button data-t="bank">Bank</button><button data-t="ov">Overlay</button><button data-t="log">Stats</button></div>
     <div class="body" id="body"><div class="msg">Waiting for your task queue…</div></div>
     <div class="foot">Read-only — never clicks or types in the game · drag ⇲ to resize</div>
     <div class="flash" id="flash"></div>
@@ -1875,7 +2125,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   $('min').addEventListener('click', () => { cfg.collapsed = !cfg.collapsed; store.save(); render(); });
   $('gear').addEventListener('click', () => { cfg.showSettings = !cfg.showSettings; store.save(); render(); });
-  $('body').addEventListener('input', e => { if (e.target.id === 'bankQ') { cfg.bankQ = e.target.value; clearTimeout(window.__swq); window.__swq = setTimeout(() => { store.save(); const el = shadow.activeElement; render(true); const n = $('bankQ'); if (n && el && el.id === 'bankQ') { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); } });
+  $('body').addEventListener('input', e => { const cf = { clRepo: 'repo', clTok: 'token', clName: 'name' }[e.target.id]; if (cf) { cst.form[cf] = e.target.value; return; } if (e.target.id === 'bankQ') { cfg.bankQ = e.target.value; clearTimeout(window.__swq); window.__swq = setTimeout(() => { store.save(); const el = shadow.activeElement; render(true); const n = $('bankQ'); if (n && el && el.id === 'bankQ') { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); } });
   $('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) { cfg.tab = t.dataset.t; store.save(); render(true); } });
   $('body').addEventListener('click', e => {
     const bke = e.target.closest('[data-bankend]');
@@ -1898,6 +2148,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (lkB) { cfg.locks = cfg.locks || {}; cfg.locks[lkB.dataset.lock] = lkB.dataset.opt; store.save(); lastQueueSig = ''; tick(); render(); return; }
     const ulB = e.target.closest('[data-unlock]');
     if (ulB) { if (cfg.locks) delete cfg.locks[ulB.dataset.unlock]; store.save(); lastQueueSig = ''; tick(); render(); return; }
+    const qfB = e.target.closest('[data-qfocus]');
+    if (qfB) { const kq = qfB.dataset.qfocus; if (cfg.questFocus === kq) { cfg.questFocus = null; cfg.questFocusName = null; } else { cfg.questFocus = kq; cfg.questFocusName = qfB.dataset.qname; } store.save(); lastQueueSig = ''; tick(); render(true); flash(cfg.questFocus ? `Quest focus: ${cfg.questFocusName} — its tasks count +${cfg.questFocusBoost ?? 30}% and stack at one spot.` : 'Quest focus off.'); return; }
     const sk = e.target.closest('[data-focus]');
     if (sk) { const s = sk.dataset.focus; cfg.focusSet = isFocus(s) ? cfg.focusSet.filter(x => x !== s) : [...(cfg.focusSet || []), s]; store.save(); lastQueueSig = ''; tick(); return; }
     const gf = e.target.closest('[data-gfocus]');
@@ -1926,7 +2178,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (e.target.closest('#resetMobs')) { mobStats = {}; store.saveSession(); lastQueueSig = ''; tick(); }
     if (e.target.closest('#clearLog')) { log = []; store.saveLog(); render(); }
     if (e.target.closest('#bkDown')) {
-      const data = { app: 'scapewatch-coach', saved: new Date().toISOString(), swDev: devId, swOwn: ownCounts(), swPeers: peers, swDash: dash, swCoach: cfg, swSession: sess, swMobs: mobStats, swLog: log, swCol: col, swColCounts: colCounts, swColRolls: colRolls, swQuests: questsDone, swFood: food, swColSrc: colSrc, swBank: bank, swTrack: track, swOffers: offers };
+      const data = { app: 'scapewatch-coach', saved: new Date().toISOString(), swDev: devId, swOwn: ownCounts(), swPeers: peers, swDash: dash, swCoach: cfg, swSession: sess, swMobs: mobStats, swLog: log, swCol: col, swColCounts: colCounts, swColRolls: colRolls, swQuests: questsDone, swFood: food, swColSrc: colSrc, swBank: bank, swTrack: track, swOffers: offers, swColOff: colOff, swOwned: owned, swTips: tipLog };
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
       a.download = 'scapewatch-coach-backup-' + new Date().toISOString().slice(0, 10) + '.json';
@@ -1948,6 +2200,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       inp.click();
       return;
     }
+    if (e.target.closest('#goSync')) { cfg.tab = 'log'; cfg.statsTab = 'sync'; store.save(); render(true); return; }
+    if (e.target.closest('#clGo')) { cloudConnect(); return; }
+    if (e.target.closest('#clNow')) { cst.next = 0; cloudSync(true); return; }
+    if (e.target.closest('#clOff')) { cloud = { repo: '', token: '', name: cloud.name, joined: false, seen: {}, sig: '', devs: {}, lastPull: 0, lastPush: 0 }; cst.err = ''; cst.ok = null; saveCloud(); flash('Disconnected. What this device already learned stays here.'); render(true); return; }
     if (e.target.closest('#syncNow')) { pullSync(); pushSync(); flash('Syncing…'); setTimeout(() => render(true), 1500); return; }
     if (e.target.closest('#syncTog')) { cfg.syncOn = cfg.syncOn === false; set({ swCoach: cfg }); if (cfg.syncOn) { pullSync(); queueSync(); } render(true); return; }
     if (e.target.closest('#bkUp')) {
@@ -1957,7 +2213,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         f.text().then(t => {
           try {
             const d = JSON.parse(t); if (d.app !== 'scapewatch-coach') throw new Error('not a Coach backup');
-            cfg = { ...DEFAULTS, ...d.swCoach }; mobStats = d.swMobs || {}; log = d.swLog || []; col = d.swCol || {}; colCounts = d.swColCounts || {}; colRolls = d.swColRolls || {}; questsDone = d.swQuests || {}; food = d.swFood || { all: {}, byMob: {} }; colSrc = d.swColSrc || {}; bank = d.swBank || bank; track = d.swTrack || track; offers = d.swOffers || offers; peers = d.swPeers || {}; set({ swPeers: peers }); computeCalib();
+            cfg = { ...DEFAULTS, ...d.swCoach }; mobStats = d.swMobs || {}; log = d.swLog || []; col = d.swCol || {}; colCounts = d.swColCounts || {}; colRolls = d.swColRolls || {}; questsDone = d.swQuests || {}; food = d.swFood || { all: {}, byMob: {} }; colSrc = d.swColSrc || {}; bank = d.swBank || bank; track = d.swTrack || track; offers = d.swOffers || offers; peers = d.swPeers || {}; if (d.swDev && d.swDev !== devId && d.swOwn) peers[d.swDev] = d.swOwn; delete peers[devId]; colOff = d.swColOff || {}; owned = d.swOwned || owned; tipLog = d.swTips || [];
+            if (d.swDev && d.swDev !== devId) { const tg = l => (l || []).map(x => (x._d ? x : { ...x, _d: d.swDev })); log = tg(log); track.tasks = tg(track.tasks); track.walks = tg(track.walks); offers.list = tg(offers.list); tipLog = tg(tipLog); }   // still that device's results, so they aren't shared twice
+            cloud.seen = {}; saveCloud(); set({ swPeers: peers, swOwned: owned, swTips: tipLog }); computeCalib();
             if (d.swSession && d.swSession.started) sess = { ...newSession(), ...d.swSession, lastT: Date.now(), prev: {} };
             store.save(); store.saveSession(); store.saveLog(); store.saveCol(); store.saveBank(); store.saveQuests(); store.saveFood(); store.saveTrack(); store.saveOffers();
             lastQueueSig = ''; flash('Backup restored.'); tick();
@@ -1970,7 +2228,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const ct = e.target.closest('[data-colkey]');
     if (ct) {
       const kk = ct.dataset.colkey, mk = kk.split('|')[0], mb = DATA.mob[mk], d = mb && mb.drops.find(x => x.key === kk);
-      if (d) setOwned(d, !col[kk]); else { if (col[kk]) delete col[kk]; else col[kk] = 1; store.saveCol(); }
+      if (d) setOwned(d, !col[kk]); else { if (col[kk]) colDrop(kk); else colOn(kk); store.saveCol(); }
       lastQueueSig = ''; render(); return;
     }
     const cm = e.target.closest('[data-colmob]');
@@ -1982,7 +2240,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (e.target.closest('#colMissing')) { cfg.dropsMissing = !cfg.dropsMissing; store.save(); render(); return; }
     if (e.target.closest('#colExport')) { const t = exportCol(); $('colText').value = t || '(nothing checked yet)'; try { navigator.clipboard.writeText(t); flash('Copied your collection list — paste it to a friend or keep it as a backup.'); } catch (er) { /* ignore */ } return; }
     if (e.target.closest('#colImport')) { const r = importCol($('colText').value || ''); flash(`Imported ${r.items} items for ${r.mobs} monsters` + (r.bad.length ? ` · couldn't match: ${r.bad.slice(0, 3).join('; ')}` : '')); render(); return; }
-    if (e.target.closest('#colClear')) { if (confirmClear) { col = {}; store.saveCol(); lastQueueSig = ''; confirmClear = false; render(); } else { confirmClear = true; flash('Press "Clear all" again to really clear your list.'); setTimeout(() => { confirmClear = false; }, 5000); } return; }
+    if (e.target.closest('#colClear')) { if (confirmClear) { Object.keys(col).forEach(colDrop); store.saveCol(); lastQueueSig = ''; confirmClear = false; render(); } else { confirmClear = true; flash('Press "Clear all" again to really clear your list.'); setTimeout(() => { confirmClear = false; }, 5000); } return; }
   });
 
   let confirmClear = false;
@@ -2007,7 +2265,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const isLocked = o => !!lockOf(o) && lockOf(o) === optKey(o.src);
   // is rerolling this row worth the credits? 'worth' | 'save' (not worth it) | 'credits' (can't afford)
   const rerollVerdict = r => {
-    const extra = r.gain * (r.hrs || 0), cr = lastQueue && lastQueue.credits, cv = creditBudget().value;
+    const extra = r.gain * (r.hrs || 0) * rerollTrust().f, cr = lastQueue && lastQueue.credits, cv = creditBudget().value;
     const v = r.cost && cr !== null && cr !== undefined && cr - r.cost < (cfg.creditReserve || 0) ? 'credits' : extra <= 0 || (r.cost && extra < r.cost * cv) ? 'save' : 'worth';
     return { v, extra };
   };
@@ -2035,10 +2293,69 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const ptr = lastQuestPtr[x.qk];
     return !ptr || !x.qn || x.qn === ptr || !!x.quest;
   };
+  // 1.22.1: Quest focus — do ONE quest at a time. Every task for that quest (any step, every copy of a step) counts
+  // cfg.questFocusBoost % more, so they get picked and, being at the same spot, run back to back with no walking in
+  // between. A 2nd copy of a step still pays no quest reward (only normal XP); the boost is for the walking it saves.
+  // Other quests' tasks lose their quest reward share and their "keep quest" flag, so they don't pull the plan around.
+  function applyQuestFocus(po) {
+    const f = cfg.questFocus;
+    if (!f || !po || !po.qk) return;
+    if (po.qk === f) {
+      const m = 1 + (cfg.questFocusBoost ?? 30) / 100;
+      po.wxp *= m; if (po.wxpFull) po.wxpFull *= m; po.qfocus = true;
+      po.colNote = `Quest focus +${cfg.questFocusBoost ?? 30}%` + (po.colNote ? ' · ' + po.colNote : '');
+    } else { po.lump = 0; po.quest = false; po.qOff = true; }
+  }
+  function questChoices() {   // quests that have a task in the queue right now (and the focused one, even if not)
+    const m = new Map();
+    (lastSlots || []).forEach(sl => sl.forEach(x => { if (x.qk) { const e = m.get(x.qk) || { k: x.qk, name: x.qName || x.qk, n: 0, steps: new Set() }; e.n++; e.steps.add(x.qn); m.set(x.qk, e); } }));
+    if (cfg.questFocus && !m.has(cfg.questFocus)) m.set(cfg.questFocus, { k: cfg.questFocus, name: cfg.questFocusName || cfg.questFocus, n: 0, steps: new Set() });
+    return [...m.values()].sort((a, b) => b.n - a.n);
+  }
+  // 1.22: why the Coach took this option over the next-best one in its row: the whole-plan difference and the main reason
+  function whyPick(o, slot) {
+    if (!lastPlan || !slot) return null;
+    const ch = lastPlan.chosen, others = slot.filter(x => x !== o);
+    if (!others.length) return null;
+    const nm = x => shortName(x.label);
+    if (isLocked(o)) return { tag: 'yours', tie: true, text: 'Your pick (tap its box again to let the Coach choose).' };
+    let best = null;
+    for (const x of others) { const a = lastPlan.alt && lastPlan.alt.get(x); if (a && (!best || a.score > best.a.score)) best = { x, a }; }
+    if (!best) {
+      if (o.autoLucky) return { tag: 'lucky', text: 'Lucky task near your best tier — always picked.' };
+      const lowX = others.find(x => x.low);
+      return lowX ? { tag: 'skip', text: `${nm(lowX)}: ${lowX.note}` } : null;
+    }
+    const { x, a } = best, c = a.c, pct = ch.score > 0 ? (ch.score - a.score) / ch.score * 100 : 0;
+    const vs = `Picked over ${nm(x)}`;
+    if (pct < -0.05) {   // the planner keeps lucky / quest picks if the plan stays within cfg.keepFlaggedPct of the best
+      const own = o.lucky ? 'a lucky task' : o.quest && !o.qOff ? 'your current quest step' : null;
+      if (own) return { tag: `${o.lucky ? 'lucky' : 'quest'} kept`, text: `${vs}: the other is ${(-pct).toFixed(1)}% better, but this one is ${own} and it's within your ${cfg.keepFlaggedPct}% "keep lucky/quest" setting.` };
+      return { tag: '≈ tie', tie: true, text: `${vs}: the other is ${(-pct).toFixed(1)}% better on its own, but taking it changes the rest of the plan and drops a lucky or quest pick elsewhere — about even.` };
+    }
+    if (o.qfocus && !x.qfocus && pct >= 1.5) return { tag: `focus +${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`, text: `${vs}: it's a ${o.qName || 'focus quest'} task (Quest focus${o.qn && x.qn !== o.qn ? '' : ''}) — same spot as the others, so no walking in between.` };
+    if (pct < 1.5) return { tag: '≈ tie', tie: true, text: `${vs}: within ${Math.max(0, pct).toFixed(1)}% of plan XP/hr — either is fine.` };
+    const p = `+${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%`;
+    const sz = m => (!m ? 0 : m.size !== undefined ? m.size : m.length || 0);
+    let tag = 'XP/h', why = 'it earns more XP per hour once walking and bank trips are counted';
+    if (c) {
+      const fo = c.foodOut && [...c.foodOut.keys()][0];
+      if (sz(c.foodOut) > sz(ch.foodOut)) { tag = 'food'; why = `with the other one your food runs out${fo ? ` during ${nm(fo)}` : ''}, and kills after that count much less`; }
+      else if (sz(c.short) > sz(ch.short)) { tag = 'mats'; why = 'with the other one a processing task runs short on materials'; }
+      else if (sz(c.wasted) > sz(ch.wasted)) { tag = 'scroll'; why = 'with the other one a Bard/Discover task is wasted (scroll)'; }
+      else if (sz(c.questDead) > sz(ch.questDead) || (ch.lump || 0) > (c.lump || 0) + 1) { tag = 'quest'; why = 'it moves your quest forward'; }
+      else if (x.low) { tag = 'skip'; why = x.note || 'the other option isn\'t worth doing'; }
+      else if (c.walk - ch.walk > 45) { tag = 'walk'; why = `about ${dur(c.walk - ch.walk)} less walking over the queue`; }
+      else if ((o.tierF || 1) > (x.tierF || 1) + 1e-6) { tag = 'tier'; why = 'it\'s closer to your best tier'; }
+    }
+    return { tag: `${tag} ${p}`, text: `${vs} by ${p} of plan XP/hr: ${why}.` };
+  }
   function stepWhy(o, from, travel) {
     const slot = lastSlots && lastSlots.find(sl => sl.includes(o));
     const xp = o.xp + o.slayXp;
     let html = `<div class="m">≈ ${k(xp)} XP${o.slayXp ? ` (${k(o.slayXp)} Slay)` : ''} · worth ~${k(pickRate(o, from, travel))}/hr with walking${o.qxp ? ` + ${k(o.qxp)} quest reward` : ''}</div>`;
+    const wp = whyPick(o, slot);
+    if (wp) html += `<div class="m" style="color:${wp.tie ? '#9aa3bf' : '#f2c75c'}">Why: ${esc(wp.text)}</div>`;
     if (slot && slot.length > 1) {
       const others = slot.filter(x => x !== o).map(x => `<button class="btn" data-lock="${esc(o.rowSig)}" data-opt="${esc(optKey(x.src))}" title="Use this option for this slot instead — the plan re-orders around it" style="margin:2px 4px 0 0;padding:1px 6px;font-size:11px">↺ ${esc(x.label.replace(/^(\[[^\]]*\]\s*)+/, ''))}${x.lucky ? ' (lucky)' : ''} ~${k(pickRate(x, from, travel))}/hr${x.qxp ? ` + ${k(x.qxp)} quest reward` : ''}</button>`);
       html += `<div class="m" style="opacity:.9">Other picks here (click to use instead):<br>${others.join('')}</div>`;
@@ -2075,6 +2392,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       ${chip(null, true, `${cfg.invSlots || 36} per bank trip`, 'Bank trips are counted per full inventory (change on the Overlay tab)')}
     </div>`;
     html += `<div class="fbar"><span class="fl" title="Skills you don't pick count ${Math.round((1 - cfg.nonFocusWeight) * 100)}% less">Focus${fs.length ? `<em>others −${Math.round((1 - cfg.nonFocusWeight) * 100)}%</em>` : '<em>none</em>'}</span><div class="fic">${FOCUSABLE.map(s2 => `<button class="sk ${isFocus(s2) ? 'on' : ''}" data-focus="${s2}" title="${cap(s2)}${isFocus(s2) ? ' (click to remove)' : ' (click to add)'}">${icon(s2)}</button>`).join('')}</div></div>`;
+    {   // 1.22.1: Quest focus — one quest at a time, stack its steps
+      const qc = questChoices();
+      if (qc.length || cfg.questFocus) {
+        html += `<div class="fbar"><span class="fl" title="Do one quest at a time: its tasks count +${cfg.questFocusBoost ?? 30}% and run back to back at the same spot. Other quests' rewards are ignored.">Quest<em>${cfg.questFocus ? 'focus on' : 'all'}</em></span><div class="fic" style="flex-wrap:wrap;gap:4px">` +
+          qc.map(e => `<button class="chip ${cfg.questFocus === e.k ? 'on' : 'off'}" data-qfocus="${esc(e.k)}" data-qname="${esc(e.name)}" title="${esc(`${e.name}: ${e.n} option${e.n === 1 ? '' : 's'} in your queue${e.steps.size ? ` (step ${[...e.steps].filter(Boolean).sort((a, b) => a - b).join(', ')})` : ''}\n${cfg.questFocus === e.k ? 'Tap to stop focusing it' : 'Tap to focus this quest'}`)}">${esc(e.name.replace(/^The\s+/i, ''))}${e.n ? ` ·${e.n}` : ''}</button>`).join('') +
+          `</div></div>`;
+      }
+    }
     if (!lp) return html + `<div class="msg">${esc(lastReason || 'Waiting for your task queue…')}</div>`;
     const { chosen, top, travel, start } = lp;
     const live = lastLive || [];
@@ -2434,7 +2759,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button class="btn" id="bkDown">Download backup</button><button class="btn" id="bkMerge" title="Adds another computer's kills, food, sessions, measured tasks, offers, collection and quests to this one. Safe to repeat: nothing is counted twice.">Merge backup…</button><button class="btn" id="bkUp" title="Replaces everything on this computer with the file">Restore from file…</button></div>
       <div class="m" style="margin-top:4px"><b>Two computers:</b> on the other computer press Download backup, then here press <b>Merge backup…</b> and pick that file. It adds its kills, sessions and measurements to this one (merging again later only adds what's new). Restore replaces everything instead.${Object.keys(peers).length ? ` Merged so far from ${Object.keys(peers).length} other computer${Object.keys(peers).length > 1 ? 's' : ''} (last ${new Date(Math.max(...Object.values(peers).map(p => p.t || 0))).toLocaleString()}).` : ''}</div>
       <div class="sec">Chrome sync</div>
-      <div class="m">${cfg.syncOn === false ? 'Off.' : syncState.ok === false ? `Not working: ${esc(syncState.err || 'Chrome sync is not available')}. Sign in to Chrome and turn on sync (it may be blocked on a work computer).` : syncState.ok ? `On. Settings, focus skills, collection ticks and finished quests are shared with your other computers signed into this Chrome profile.${syncState.t ? ' Last sync ' + new Date(syncState.t).toLocaleTimeString() + '.' : ''}` : 'Starting…'}</div>
+      <div class="m">${cloudOn() ? 'Not needed: your devices share through the cloud (Stats › Sync).' : cfg.syncOn === false ? 'Off.' : syncState.ok === false ? `Not working: ${esc(syncState.err || 'Chrome sync is not available')}. Sign in to Chrome and turn on sync (it may be blocked on a work computer).` : syncState.ok ? `On. Settings, focus skills, collection ticks and finished quests are shared with your other computers signed into this Chrome profile.${syncState.t ? ' Last sync ' + new Date(syncState.t).toLocaleTimeString() + '.' : ''}` : 'Starting…'}</div>
       <div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="syncNow">Sync now</button><button class="btn" id="syncTog">${cfg.syncOn === false ? 'Turn sync on' : 'Turn sync off'}</button></div>
       <div class="sec">Something not reading right?</div>
       <div class="m">Copies a short description of how the game page is laid out (item icons and where they sit, no chat or account info) so it can be fixed.</div>
@@ -2530,7 +2855,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     let r = sess.task;
     if (r && (!cur || r.name !== cur.name || (Number.isFinite(done) && done < r.last))) { finishTask(r); r = sess.task = null; }
     if (!cur || !p || !p.verb || !Number.isFinite(done)) return;
-    if (!r) r = sess.task = { name: cur.name, s: p.verb === 'kill' ? 'slay' : p.verb, v: p.verb, w: p.what, tier: p.tier, qty: p.qty, lk: cur.lucky ? 1 : 0, t0: Date.now(), p0: done, last: done, act: 0, xp: 0, pu: null, xu: null, xm: 0, sc: 0 };
+    if (!r) r = sess.task = { name: cur.name, s: p.verb === 'kill' ? 'slay' : p.verb, v: p.verb, w: p.what, tier: p.tier, qty: p.qty, lk: cur.lucky ? 1 : 0, t0: Date.now(), p0: done, last: done, act: 0, xp: 0, pu: null, xu: null, xm: 0, sc: 0, cp: recKeys.has(optKey(cur)) ? recKeys.get(optKey(cur)) : null };
     if (!r.pu && lastTravelRaw && DATA) {   // the plain model's prediction (the map is ready from the 2nd look on)
       const po = toPlanOption(cur, skills, lastTravelRaw, true);
       if (po) { r.pu = po.perUnit; r.xu = (po.xp + po.slayXp) / p.qty; r.xm = po.exact ? 1 : 0; r.sc = po.matShort ? 1 : 0; r.tier = po.tier ?? r.tier; }
@@ -2546,9 +2871,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function finishTask(r) {
     const n = r.last - r.p0;
     if (r.bad || n < 3 || r.act < 45 || !r.pu || !r.xu) return;
-    track.tasks.unshift({ t: Date.now(), s: r.s, v: r.v, w: r.w, tier: r.tier, n, act: Math.round(r.act), xp: Math.round(r.xp), pu: +r.pu.toFixed(3), xu: +r.xu.toFixed(2), xm: r.xm, lk: r.lk, sc: r.sc });
+    track.tasks.unshift({ t: Date.now(), s: r.s, v: r.v, w: r.w, tier: r.tier, n, act: Math.round(r.act), xp: Math.round(r.xp), pu: +r.pu.toFixed(3), xu: +r.xu.toFixed(2), xm: r.xm, lk: r.lk, sc: r.sc, ...(r.cp === 1 || r.cp === 0 ? { cp: r.cp } : {}) });
     track.tasks = track.tasks.slice(0, 600);
-    store.saveTrack(); computeCalib();
+    store.saveTrack(); computeCalib(); cst.dirty = true;
   }
   // correction factors: time and XP, per skill and per skill+tier. Shrunk toward "no change" until there are
   // a few tasks, and capped, so one odd task can't swing the plan.
@@ -2944,8 +3269,135 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   function statsHtml() {
     const t = cfg.statsTab || 'report';
-    const seg = `<div class="seg">${[['report', 'Report'], ['model', 'Model'], ['history', 'History']].map(([kk, l]) => `<button data-stab="${kk}" class="${t === kk ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-    return seg + (t === 'model' ? modelHtml() : t === 'history' ? logHtml() : reportHtml());
+    const seg = `<div class="seg">${[['report', 'Report'], ['model', 'Model'], ['history', 'History'], ['sync', 'Sync']].map(([kk, l]) => `<button data-stab="${kk}" class="${t === kk ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    return seg + (t === 'sync' ? cloudHtml() : t === 'model' ? modelHtml() : t === 'history' ? logHtml() : reportHtml());
+  }
+
+  // ---------- 2.1: Tips — daily tools, drops worth chasing, what paid off ----------
+  const TOOLS = { stamp: { id: 'lucky_stamp', name: 'Lucky Stamp', re: /Made lucky by the Lucky Stamp/ }, seal: { id: 'bounty_seal', name: 'Bounty Seal', re: /Doubled by the Bounty Seal/ }, writ: { id: 'masters_writ', name: "Master's Writ", re: /Written with the Master's Writ/ } };
+  const hasTools = () => Object.keys(TOOLS).filter(t => owned[TOOLS[t].id]);
+  function toolsOn(rowEl) {   // the game shows a small stack of tool icons on every row where a tool can still be used today
+    const r = rowEl && (rowEl.closest('.uq-row') || rowEl); if (!r) return [];
+    return [...r.querySelectorAll('.uq-tools .uq-tools-img')].map(im => Object.keys(TOOLS).find(t => (im.getAttribute('src') || '').includes(TOOLS[t].id))).filter(Boolean);
+  }
+  const resetTxt = () => { const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() + 1)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+  function writPick(rate) {   // best skilling task you could write: real tasks the game has offered, at the biggest size seen
+    const by = {};
+    for (const x of offers.list.slice(-2000)) { if (x.v === 'kill' || x.v === 'bard' || x.v === 'discover') continue; const kk = x.v + '|' + x.w; if (!by[kk] || x.n > by[kk].n) by[kk] = x; }
+    let best = null;
+    for (const x of Object.values(by)) {
+      const a = DATA.act[x.v] && DATA.act[x.v].list.find(y => y.n === normAct(x.w)), lvl = lastSkills && lastSkills[x.v] && lastSkills[x.v].lvl;
+      if (!a || !lvl || (a.req || 1) > lvl) continue;
+      const o = offerToOption({ ...x, lk: 0 }, lastTravel); if (!o || o.low) continue;
+      if (o.matIn && bank.t && (bank.items[o.matIn.id] || 0) < o.matIn.need) continue;
+      const v = o.wxp - rate * (o.secs + o.bankSecs) / 3600;
+      if (!best || v > best.v) best = { v, o, x };
+    }
+    return best;
+  }
+  function toolTips() {
+    const have = hasTools(); if (!have.length || !lastPlan || !lastLive || !lastTravel || !lastSkills) return { have, ready: [], tips: [] };
+    const ord = lastPlan.chosen.order, rate = lastPlan.chosen.xph || 0;
+    const rows = ord.map((o, i) => ({ o, live: lastLive[i] })).filter(r => r.live).map(r => ({ ...r, can: toolsOn(r.live.o.rowEl || r.live.o.el) }));
+    const ready = Object.keys(TOOLS).filter(t => rows.some(r => r.can.includes(t))), tips = [], used = new Set();
+    // the tools go on whatever the row has selected; the advice is for the plan's pick
+    const cand = { stamp: [], seal: [], writ: [] };
+    for (const r of rows) {
+      const { o } = r, xp = o.xp + o.slayXp;
+      if (r.can.includes('stamp') && !o.lucky) {
+        const a = toPlanOption(o.src, lastSkills, lastTravel, false, true), b = toPlanOption({ ...o.src, lucky: true }, lastSkills, lastTravel, false, true);
+        if (a && b) cand.stamp.push({ r, v: b.wxp - a.wxp, g: b.xp + b.slayXp - a.xp - a.slayXp });
+      }
+      if (r.can.includes('seal') && !o.low && !o.matShort && !(o.matIn && bank.t && (bank.items[o.matIn.id] || 0) < 2 * o.matIn.need)) cand.seal.push({ r, v: o.wxp - rate * (o.secs + o.bankSecs) / 3600, g: xp });
+      if (r.can.includes('writ') && !o.lucky && !o.quest) cand.writ.push({ r, v: -(o.wxp / Math.max(1, o.secs + o.bankSecs)), g: 0 });
+    }
+    for (const t of Object.keys(cand)) cand[t].sort((a, b) => b.v - a.v);
+    // one tool per task: if stamp and seal want the same task, give it to the one that would lose more by moving
+    const S = cand.stamp[0], B = cand.seal[0];
+    if (S && B && S.r === B.r) { const s2 = cand.stamp[1], b2 = cand.seal[1]; if ((s2 ? s2.v : 0) + B.v > S.v + (b2 ? b2.v : 0)) cand.stamp.shift(); else cand.seal.shift(); }
+    const where = r => `task ${r.live.pos}${r.live.o.selected ? '' : ' (switch it to this pick first)'}`;
+    for (const t of ['stamp', 'seal']) { const c = cand[t][0]; if (!c || c.v <= 0 && t === 'stamp') continue; used.add(c.r); tips.push({ t, r: c.r, title: `${TOOLS[t].name} → ${optName(c.r.o)}`, why: `On ${where(c.r)}. About +${kc(c.g)} XP${t === 'seal' ? ' from doing it twice with no extra walk to get there' : ''}.` }); }
+    const w = cand.writ.find(c => !used.has(c.r)), best = w && writPick(rate);
+    if (w && best) tips.push({ t: 'writ', r: w.r, title: `Master's Writ → ${cap(best.x.v)} ${best.x.w}`, why: `Replace ${optName(w.r.o)} (task ${w.r.live.pos}), your slowest one. Set the biggest amount and the nearest place.` });
+    return { have, ready, tips };
+  }
+  // which tool drops would be an upgrade: same tool, higher tier than any you've owned
+  function toolFam(id) { const m = id.match(/^(.+?)_t?(\d+)$/); return m ? { f: m[1].replace(/_t$/, ''), t: Number(m[2]) } : null; }
+  function isUpgrade(id) { const a = toolFam(id); if (!a) return false; for (const o of Object.keys(owned)) { const b = toolFam(o); if (b && b.f === a.f && b.t >= a.t) return false; } return true; }
+  function chaseList() {
+    const sl = (lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1, out = [];
+    for (const m of Object.values(DATA.mob)) {
+      const miss = (m.drops || []).filter(d => !col[d.key]); if (!miss.length || !m.name || (m.slayReq || 1) > sl) continue;
+      const r = mobRates(m.name), per = miss.reduce((a, d) => a + d.p, 0), up = miss.filter(d => isUpgrade(d.id));
+      const hrs = r.secPerKill / per / 3600, val = miss.reduce((a, d) => a + d.p * (isUpgrade(d.id) ? 4 : 1), 0) / r.secPerKill;
+      out.push({ m, miss, up, hrs, kills: 1 / per, val: val * (sl - (m.slayReq || 1) >= 10 ? (up.length ? 0.4 : 0.1) : 1), low: sl - (m.slayReq || 1) >= 10, measured: r.measured });
+    }
+    return out.sort((a, b) => b.val - a.val);
+  }
+  const raidList = () => (DATA.raids || []).filter(r => r.req <= ((lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1)).map(r => { const miss = r.rare.filter(d => !owned[d.id]); return { r, miss, up: miss.filter(d => isUpgrade(d.id)), runs: miss.length ? 1 / miss.reduce((a, d) => a + d.p, 0) : 0 }; }).filter(x => x.miss.length);
+
+  // what the Coach recommended for each row, remembered even after you click something else
+  let recKeys = new Map(), rrPrev = null, toolSeen = null;
+  function noteRecs() {
+    if (!lastPlan) return;
+    for (const o of lastPlan.chosen.order) {
+      if ((cfg.locks || {})[o.rowSig]) continue;   // you picked this one: keep what was recommended before that
+      const row = (lastSlots || []).find(s => s.includes(o)) || [o];
+      row.forEach(x => { recKeys.delete(optKey(x.src)); recKeys.set(optKey(x.src), x === o ? 1 : 0); });
+    }
+    while (recKeys.size > 300) recKeys.delete(recKeys.keys().next().value);
+  }
+  function addTip(x) { tipLog.unshift({ t: Date.now(), ...x }); tipLog = tipLog.slice(0, 400); set({ swTips: tipLog }); cst.dirty = true; }
+  function trackResults(q) {
+    // rerolls: did replacing a row the Coach marked really make the plan better?
+    if (lastPlan && lastSlots) {
+      const now = { score: lastPlan.chosen.score, rows: new Map(q.slots.map(s => [s[0].rowSig, s.map(optKey)])), cr: q.credits, worth: new Map(rerollList().filter(r => r.ev && rerollVerdict(r).v === 'worth').map(r => [r.sig, { g: r.gain, c: r.cost || 5 }])) };
+      const pv = rrPrev;
+      if (pv && pv.rows.size === now.rows.size && Number.isFinite(pv.cr) && Number.isFinite(now.cr)) {
+        const gone = [...pv.rows].filter(([s]) => !now.rows.has(s)), come = [...now.rows].filter(([s]) => !pv.rows.has(s));
+        if (gone.length === 1 && come.length === 1 && pv.worth.has(gone[0][0]) && pv.cr - now.cr >= pv.worth.get(gone[0][0]).c && come[0][1].some(x => gone[0][1].includes(x))) addTip({ k: 'reroll', p: Math.round(pv.worth.get(gone[0][0]).g), a: Math.round(now.score - pv.score) });
+      }
+      // the advisor works in the background after a new plan: keep the last row marks until the new ones are in
+      if (pv && !now.worth.size && [...now.rows.keys()].join() === [...pv.rows.keys()].join()) now.worth = pv.worth;
+      rrPrev = now;
+    }
+    // daily tools: was the tool used where the Coach said?
+    const rows = [q.current, ...q.slots.map(s => s.find(o => o.selected))].filter(Boolean), seen = new Set();
+    for (const o of rows) for (const t of Object.keys(TOOLS)) if (o.tool === t) seen.add(t + '|' + optKey(o));
+    if (toolSeen) for (const s of seen) if (!toolSeen.set.has(s) && ![...toolSeen.set].some(x => x.startsWith(s.split('|')[0] + '|') && x.split('|')[2] === s.split('|')[2])) {
+      const t = s.split('|')[0], tip = toolSeen.tips.find(x => x.t === t); if (toolSeen.ready.includes(t)) addTip({ k: 'tool', w: t, f: tip && tip.key && parseName(tip.key) && s.includes(parseName(tip.key).what) ? 1 : 0 });
+    }
+    const tt = toolTips(); toolSeen = { set: seen, ready: tt.ready, tips: tt.tips.map(x => ({ t: x.t, key: x.t === 'writ' ? null : x.r.o.src.name })) };
+    if (tt.ready.length) alertOnce('tools|' + Math.floor(Date.now() / 864e5), 'Daily tools ready', tt.tips.map(x => x.title).join(' · ') || tt.ready.map(t => TOOLS[t].name).join(', '));
+  }
+  // learned: how much of the promised reroll gain you really get (moves from 1 only as results come in)
+  function rerollTrust() {
+    const l = tipLog.filter(x => x.k === 'reroll' && x.p > 0).slice(0, 60); if (l.length < 3) return { n: l.length, f: 1 };
+    const f = l.reduce((a, x) => a + x.a, 0) / l.reduce((a, x) => a + x.p, 0);
+    return { n: l.length, raw: f, f: clamp(1 + l.length / (l.length + 8) * (f - 1), 0.3, 1.5) };
+  }
+  function resultsHtml() {
+    const T = track.tasks.filter(r => r.act > 0), grp = v => { const l = T.filter(r => r.cp === v), a = sum(l.map(r => r.act)); return { n: l.length, r: a ? sum(l.map(r => r.xp)) / a * 3600 : null }; };
+    const c = grp(1), m = grp(0), pr = T.filter(r => r.cp === 1 && r.pu && r.xu), good = pr.filter(r => r.xp / r.act >= 0.9 * r.xu / r.pu).length, rr = tipLog.filter(x => x.k === 'reroll'), tr = rerollTrust(), tl = tipLog.filter(x => x.k === 'tool');
+    const row = (a, b, tip) => `<tr title="${esc(tip || '')}"><td>${a}</td><td><b>${b}</b></td></tr>`;
+    if (!c.n && !m.n && !rr.length && !tl.length) return '<div class="m">Nothing measured yet. This fills in as you finish tasks, on any connected device.</div>';
+    return `<table>${row(`Coach's picks (${c.n} task${c.n === 1 ? '' : 's'})`, c.r === null ? '—' : kc(c.r) + '/h', 'XP per hour while working, walking not included')}${row(`Your own picks (${m.n})`, m.r === null ? '—' : kc(m.r) + '/h', 'Tasks where you chose something else')}${pr.length ? row('Did as well as predicted', `${good} of ${pr.length}`, 'At least 90% of the predicted XP per hour') : ''}${rr.length ? row(`Rerolls that helped`, `${rr.filter(x => x.a > 0).length} of ${rr.length}`) : ''}${tl.length ? row('Daily tools used where suggested', `${tl.filter(x => x.f).length} of ${tl.length}`) : ''}</table>
+      ${tr.n >= 3 ? `<div class="m">Rerolls have given ${Math.round(tr.raw * 100)}% of what was predicted, so the Coach now counts them at ${Math.round(tr.f * 100)}%.</div>` : ''}`;
+  }
+  const itemImg = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="">`;
+  function tipsHtml() {
+    const tt = toolTips(), ch = chaseList().slice(0, 6), rl = raidList();
+    const names = l => l.slice(0, 4).map(d => esc(d.name)).join(', ') + (l.length > 4 ? ` +${l.length - 4} more` : '');
+    let h = '<div class="sec" style="margin-top:0">Daily tools</div>';
+    if (!tt.have.length) h += '<div class="m">You don\'t have the Lucky Stamp, Bounty Seal or Master\'s Writ yet (or your bank hasn\'t been read). They come from the Mastery trial quests.</div>';
+    else if (!lastPlan) h += '<div class="m">Waiting for your queue.</div>';
+    else if (!tt.ready.length) h += `<div class="m">Used for today. New ones at ${resetTxt()}.</div>`;
+    else h += tt.tips.map(x => `<div class="tip">${itemImg(TOOLS[x.t].id)}<div><b>${esc(x.title)}</b><div class="m">${esc(x.why)}</div></div></div>`).join('') + `<div class="m">${tt.tips.length ? 'Use them' : 'Ready, but nothing in this queue is worth one yet. Use them'} before ${resetTxt()}, when they reset.</div>`;
+    h += '<div class="sec">Drops worth chasing</div>' + (ch.length ? ch.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.m.name)}</b> <span class="m">~${x.hrs < 1 ? Math.max(1, Math.round(x.hrs * 60)) + ' min' : x.hrs < 10 ? x.hrs.toFixed(1) + ' h' : Math.round(x.hrs) + ' h'} per new drop${x.measured ? '' : ' (estimate)'}</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}. ` : ''}${x.miss.length > x.up.length ? `${x.up.length ? 'Also m' : 'M'}issing ${names(x.miss.filter(d => !x.up.includes(d)))}.` : ''}${x.low ? ' 10+ levels under you, so low XP.' : ''}</div></div></div>`).join('') : '<div class="m">You have every unique drop you can get at your Slay level.</div>');
+    if (rl.length) h += '<div class="sec">Dungeons</div>' + rl.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.r.name)}</b> <span class="m">${x.r.rare.length - x.miss.length}/${x.r.rare.length}, ~${Math.max(1, Math.round(x.runs))} runs per new rare</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}.` : `Missing ${names(x.miss)}.`}</div></div></div>`).join('');
+    h += '<div class="sec">What paid off</div>' + resultsHtml();
+    h += `<div class="sec">Devices</div><div class="m">${cloudOn() ? `Sharing with ${Object.keys(cloud.devs).length || 'no'} other device${Object.keys(cloud.devs).length === 1 ? '' : 's'}, checked ${ago(cloud.lastPull)}.` : 'This device learns on its own.'} <button class="btn" id="goSync">${cloudOn() ? 'Details' : 'Set up sharing'}</button></div>`;
+    return h;
   }
 
   // ---------- quests (data from the game's quest list, bundled) ----------
@@ -3045,7 +3497,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (cfg.collapsed) return;
     const ae = shadow.activeElement; if (!force && ae && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return; // don't redraw while you're typing in settings
     const body = $('body'), scroll = body.scrollTop;
-    let html = !sess ? planHtml() : cfg.tab === 'goals' && DATA ? goalsHtml() : cfg.tab === 'xp' ? xpHtml() : cfg.tab === 'mobs' ? mobsHtml() : cfg.tab === 'drops' && DATA ? dropsHtml() : cfg.tab === 'bank' && DATA ? bankHtml() : cfg.tab === 'ov' ? overlayHtml() : cfg.tab === 'log' ? statsHtml() : planHtml();
+    let html = !sess ? planHtml() : cfg.tab === 'tips' && DATA ? tipsHtml() : cfg.tab === 'goals' && DATA ? goalsHtml() : cfg.tab === 'xp' ? xpHtml() : cfg.tab === 'mobs' ? mobsHtml() : cfg.tab === 'drops' && DATA ? dropsHtml() : cfg.tab === 'bank' && DATA ? bankHtml() : cfg.tab === 'ov' ? overlayHtml() : cfg.tab === 'log' ? statsHtml() : planHtml();
     if (cfg.showSettings) {
       html += `<div class="set">
         <label>Focus skills bonus %</label><input type="number" step="5" min="0" max="200" id="fw" value="${Math.round((cfg.focusWeight - 1) * 100)}">
@@ -3068,6 +3520,17 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         <label>Keep this many credits in reserve</label><input type="number" step="5" min="0" max="5000" id="crs" value="${cfg.creditReserve || 0}">
         <label>Desktop notifications</label><input type="checkbox" id="nt" ${cfg.notify ? 'checked' : ''}>
         <label>Sound</label><input type="checkbox" id="sd" ${cfg.sound ? 'checked' : ''}>
+        <label>Quest focus: its tasks count this % more</label><input type="number" step="5" min="0" max="200" id="qfb" value="${cfg.questFocusBoost ?? 30}">
+        <label>Tab title shows time left + rows to fix</label><input type="checkbox" id="ttl" ${cfg.tabTitle !== false ? 'checked' : ''}>
+        <label>"Why" chips next to the step circles</label><input type="checkbox" id="wyc" ${cfg.showWhy !== false ? 'checked' : ''}>
+        <label><b>Phone alerts</b> — ntfy topic (free ntfy app)</label><input type="text" id="ptp" placeholder="tap Make topic" value="${esc(cfg.phoneTopic || '')}">
+        <label>…or Discord webhook URL</label><input type="text" id="phk" placeholder="https://discord.com/api/webhooks/…" value="${esc(cfg.phoneHook || '')}">
+        <label>Text me when the queue is out of order for (min)</label><input type="number" step="1" min="0" max="60" id="fxm" value="${cfg.fixMin ?? 2}">
+        <label>Phone: queue out of order</label><input type="checkbox" id="pfx" ${cfg.phoneFix !== false ? 'checked' : ''}>
+        <label>Phone: queue running low</label><input type="checkbox" id="plq" ${cfg.phoneLow !== false ? 'checked' : ''}>
+        <label>Phone: idle</label><input type="checkbox" id="pid" ${cfg.phoneIdle !== false ? 'checked' : ''}>
+        <label>Phone: lucky task</label><input type="checkbox" id="plk" ${cfg.phoneLucky ? 'checked' : ''}>
+        <label><button class="btn" id="pgen">Make topic</button></label><button class="btn" id="ptest">Send test alert</button>
       </div>`;
     }
     body.innerHTML = html;
@@ -3093,6 +3556,18 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       bind('lkt', 'luckyTiers', el => Math.max(0, Math.min(10, Math.round(Number(el.value) || 0))));
       bind('nt', 'notify', el => el.checked);
       bind('sd', 'sound', el => el.checked);
+      bind('ttl', 'tabTitle', el => el.checked);
+      bind('qfb', 'questFocusBoost', el => Math.max(0, Math.min(200, Number(el.value) || 0)));
+      bind('wyc', 'showWhy', el => el.checked);
+      bind('ptp', 'phoneTopic', el => el.value.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64));
+      bind('phk', 'phoneHook', el => (/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(el.value.trim()) ? el.value.trim() : ''));
+      bind('fxm', 'fixMin', el => Math.max(0, Math.min(60, Number(el.value) || 0)));
+      bind('pfx', 'phoneFix', el => el.checked);
+      bind('plq', 'phoneLow', el => el.checked);
+      bind('pid', 'phoneIdle', el => el.checked);
+      bind('plk', 'phoneLucky', el => el.checked);
+      $('pgen').addEventListener('click', () => { if (!cfg.phoneTopic) { cfg.phoneTopic = 'swcoach-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); store.save(); } render(true); flash(`Topic: ${cfg.phoneTopic} — subscribe to it in the ntfy app, then Send test alert.`); });
+      $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text when your queue needs fixing, runs low, or you go idle.'); });
       $('hm').addEventListener('change', () => { const v = $('hm').value; cfg.showHud = v !== 'off'; if (v !== 'off') cfg.hudMode = v; cfg.hudPos = null; store.save(); drawHud(); });
     }
   }
@@ -3218,12 +3693,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const rrH = rerollFor(o.rowSig);
         const rrS = rrH && rerollShade(o.rowSig);
         const rrChip = rrH ? `<span class="rrh ${rrS ? rrS.cls : ''}" title="${esc(`${rrS ? `${rrS.name} (${rrS.rank} of ${rrS.of}) — darker = more XP/hr from rerolling.\n` : ''}Reroll this row: ${rrH.ev ? `likely +${k(rrH.gain)} weighted XP/hr${rrH.pBetter !== undefined ? `, better ${Math.round(rrH.pBetter * 100)}% of the time` : ''}` : `its best option costs you ~${k(rrH.gain)} weighted XP/hr`} (${rrH.why}).\n~${k(rerollVerdict(rrH).extra)} XP over this queue${rrH.cost ? ` for ${rrH.cost} credits` : ''}.\nPick the option you'd keep first — a reroll keeps your pick and replaces the other two.`)}">↻</span>` : '';
+        const wp = cfg.showWhy !== false && slot.length > 1 ? whyPick(o, slot) : null;
+        const whyChip = wp ? `<span class="why${wp.tie ? ' tie' : ''}" title="${esc(wp.text)}">${esc(wp.tag)}</span>` : '';
         const qs = Math.round(Math.max(22, Math.min(32, r.height * 0.62)));
         const pkChip = pkSug ? (() => { const lv = (m.row || []).find(x => optKey(x) === optKey(pkSug.opt.src)); return `<span class="pks" title="${esc(pkSug.why + (lv && !lv.selected ? `\n(The quest option is the ${POS[lv.pos] || ''} one.)` : ''))}">P?</span>`; })() : '';
         const inRow = MOBILE && cx < 150;   // phone: not enough room left of the queue
         if (inRow && !inView(m.o.rowEl)) return;   // scrolled out of the queue list: don't spill over the game's bottom bar
         if (inRow) html += `<div class="qrow in" style="left:${Math.round(r.left + 2)}px;top:${cy}px;--qs:${qs}px">${circle}${rrChip}</div>`;
-        else if (qlab || boxes || circle || rrChip || pkChip) html += `<div class="qrow" style="left:${cx}px;top:${cy}px;--qs:${qs}px">${qlab}${pkChip}${rrChip}${boxes}${circle}</div>`;
+        else if (qlab || boxes || circle || rrChip || pkChip || whyChip) html += `<div class="qrow" style="left:${cx}px;top:${cy}px;--qs:${qs}px">${qlab}${pkChip}${rrChip}${whyChip}${boxes}${circle}</div>`;
         minTop = Math.min(minTop, r.top); colLeft = colLeft === null ? r.left : Math.min(colLeft, r.left);
       });
       // 1.18: rows to park below the New Tasks bar (blue P) and rows already parked there (grey P)
@@ -3249,7 +3726,19 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const bits = [`<b style="color:#f2c75c">${k(chosen.xph)}/h</b>`, todo ? `<span style="color:#ffd866" title="slots to change">✎${todo}</span>` : '<span style="color:#7fe0a0">✓</span>'];
         const rws = runwaySecs();   // 1.19: queue time left sits on the summary line too, not only in the task timer
         if (rws !== null) bits.push(`<span style="color:${cfg.runwayWarnMin > 0 && rws < cfg.runwayWarnMin * 60 ? '#ffb15c' : '#c9cfe0'}" title="Time until your queue runs out (current task + every planned slot, walking included)">⏱${dur(rws)}</span>`);
-        if (bfT !== null) bits.push(`<span style="color:${bfT < cfg.foodMin ? '#ffb15c' : '#c9cfe0'}">🍖${bfT}</span>`);
+        const act = actualRate();   // 1.22: what you're really getting this session vs the plan
+        if (act !== null) bits.push(`<span style="color:${act >= chosen.xph * 0.9 ? '#7fe0a0' : act >= chosen.xph * 0.7 ? '#ffd866' : '#ff9a9a'}" title="${esc(`Actual this session: ${Math.round(act).toLocaleString()} XP/hr (working + walking)\nPlan estimate: ${Math.round(chosen.xph).toLocaleString()} XP/hr`)}">now ${kc(act)}</span>`);
+        if (bfT !== null) {   // 1.22: food runway — what's left after the queue, or the step where it runs out
+          const outO = chosen.foodOut && chosen.foodOut.size ? chosen.order.find(o => chosen.foodOut.has(o)) : null;
+          const outN = outO ? chosen.order.indexOf(outO) + 1 : 0, fe = chosen.foodEnd;
+          const killMob = (chosen.order.find(o => o.skill === 'kill') || {}).label, pk = killMob ? parseName(killMob) : null;
+          const fpk = pk ? foodPerKill(pk.what) : null;
+          const tip = `Cooked food in the bank: ${bfT.toLocaleString()}${fpk ? ` (~${Math.floor(bfT / fpk).toLocaleString()} kills at ${fpk.toFixed(1)} per kill)` : ''}` +
+            (outN ? `\nRuns out during step ${outN} (${shortName(outO.label)}) — add a Fish/Cook task before it` : fe !== null && fe !== undefined ? `\nAfter this queue: ~${Math.max(0, Math.round(fe)).toLocaleString()}` : '');
+          bits.push(`<span style="color:${outN ? '#ff9a9a' : bfT < cfg.foodMin ? '#ffb15c' : '#c9cfe0'}" title="${esc(tip)}">🍖${kc(bfT)}${outN ? ` out@${outN}` : fe !== null && fe !== undefined ? '→' + kc(Math.max(0, fe)) : ''}</span>`);
+        }
+        const rrN = rerollList().filter(rr => rerollVerdict(rr).v === 'worth').length;
+        if (rrN) bits.push(`<span style="color:#ff9f0a" title="Rows worth rerolling (the orange ↻ circles)">↻${rrN}</span>`);
         if (dsc !== null) bits.push(`📜${dsc}`);
         if (cfg.combat === false) bits.push('<span style="color:#ff9a9a">⚔off</span>');
         const top = cr && cr.height > 4 ? cr.top - 2 : minTop - 22;
@@ -3490,10 +3979,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function afterTick(q, skills) {
     try {
       const r = runwaySecs();
-      if (r !== null && cfg.runwayWarnMin > 0 && r < cfg.runwayWarnMin * 60 && r > 0) alertOnce('runway|' + q.slots.length + '|' + (q.current ? q.current.name : ''), 'Queue running low', `About ${dur(r)} of tasks left — fill your queue so you don't go idle.`);
+      if (r !== null && cfg.runwayWarnMin > 0 && r < cfg.runwayWarnMin * 60 && r > 0) alertOnce('runway|' + q.slots.length + '|' + (q.current ? q.current.name : ''), 'Queue running low', `About ${dur(r)} of tasks left — fill your queue so you don't go idle.`, 'low');
     } catch (e) { /* ignore */ }
     try { trackCredits(q); } catch (e) { /* ignore */ }
     try { checkGoals(skills); inferQuests(q); } catch (e) { /* ignore */ }
+    try { noteRecs(); trackResults(q); } catch (e) { /* ignore */ }
+    try { checkFix(); } catch (e) { /* ignore */ }
+    try { setTitle(); } catch (e) { /* ignore */ }
   }
   function tick() {
     attach();
@@ -3508,6 +4000,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     try { trackTask(q, skills); } catch (e) { /* ignore */ }
     try { logOffers(q); } catch (e) { /* ignore */ }
     try { readBank(); readEquipped(); } catch (e) { /* ignore */ }
+    try { noteOwned(); tickFromOwned(); } catch (e) { /* ignore */ }
     try { readDashboard(); } catch (e) { /* ignore */ }
     try { trackFood(q, warmTicks > 0 && sess.lastGap > 90); } catch (e) { /* ignore */ }
     try { checkUnlocks(skills); } catch (e) { /* ignore */ }
@@ -3522,7 +4015,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     } catch (e) { /* ignore */ }
     if (q.slots.length && !q.current && !sess.raidingNow) {
       sess.idleSince = sess.idleSince || Date.now();
-      if (Date.now() - sess.idleSince > 30000) alertOnce('idle|' + sess.idleSince, 'You\'re idle', 'No task is running — check the game.');
+      if (Date.now() - sess.idleSince > 30000) alertOnce('idle|' + sess.idleSince, 'You\'re idle', 'No task is running — check the game.', 'idle');
     } else sess.idleSince = null;
     if (!q.slots.length) { lastPlan = null; lastLive = null; lastReason = q.current ? 'No queued slots to plan yet.' : 'Log in and open the game — waiting for your task queue…'; afterTick(q, skills); render(); try { drawHud(); } catch (e) { /* ignore */ } return; }
 
@@ -3559,6 +4052,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const lvSig = Object.fromEntries(Object.entries(skills).map(([s, v]) => [s, v.lvl]));
     const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => m.kills >= 10).map(([n, m]) => [n, Math.round(m.secs / m.kills)]));
     const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quest || '') + (o.questStep ? o.questStep.n + (o.questStep.future ? 'f' : '') : '') + (o.col ? o.col.have : '')).join('')).sort(), start.name, q.current && q.current.questStep ? q.current.questName + q.current.questStep.n : '', lvSig, mobSig,
+      cfg.questFocus || '', cfg.questFocusBoost,
       cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
       (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
     if (sig !== lastQueueSig) {
@@ -3579,6 +4073,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         for (const [v, s2] of Object.entries(smp)) gameF[v] = { t: med(s2.t), x: med(s2.x) };
       }
       const allSlots = q.slots.map((opts, i) => opts.map(o => { const po = toPlanOption(o, skills, travel); if (po) { po.slotNo = i + 1; po.parked = !!o.parked; } return po; }).filter(Boolean)).filter(s => s.length);
+      allSlots.forEach(sl => sl.forEach(applyQuestFocus));   // 1.22.1
       const live = new Set(q.slots.map(s => s[0].rowSig));
       if (cfg.locks) for (const k2 of Object.keys(cfg.locks)) if (!live.has(k2) && !(q.current && q.current.rowSig === k2)) delete cfg.locks[k2];   // slot is gone: forget its lock
       const questPtr = {};
@@ -3609,7 +4104,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         runRerollAdvisor(slots, start, travel, lastPlan);
         runRerollEV(slots, planSlots, start, travel, lastPlan, pcfg);
         slots.forEach(s => s.forEach(o => {
-          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`);
+          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`, 'lucky');
           if (o.quest) alertOnce('quest|' + o.label + '|' + o.src.quest, 'Quest step ready', `${o.src.quest}: ${o.label}`);
         }));
         const newRows = JSON.parse(sig)[0];
@@ -3664,6 +4159,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     peers = (await store.load('swPeers')) || {};
     devId = await store.load('swDev'); if (!devId) { devId = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); set({ swDev: devId }); }
     syncCfgT = await store.load('swSyncCfgT'); if (syncCfgT === undefined || syncCfgT === null) { syncCfgT = hadCfg ? 1 : 0; set({ swSyncCfgT: syncCfgT }); }
+    owned = (await store.load('swOwned')) || {}; colOff = (await store.load('swColOff')) || {}; tipLog = (await store.load('swTips')) || [];
+    cloud = { ...cloud, ...((await store.load('swCloud')) || {}) }; cfgSig = JSON.stringify(sharedCfg());
     computeCalib();
     if (fixBankRead) { bank.items = {}; bank.equipped = {}; bank.start = null; store.saveBank(); }   // 1.7 could count icons that weren't in the bank
     let old = await store.load('swSession');
@@ -3694,6 +4191,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     DATA = await loadData();
     tick();
     setInterval(tick, 4000);
+    // 2.1: cloud. Reads the other devices soon after opening, then checks once a minute whether a sync is due.
+    setTimeout(() => cloudSync(), 6000);
+    setInterval(() => { if (cloudOn() && (Date.now() > cst.next || (cst.dirty && cst.ok !== false && Date.now() - cloud.lastPush > (MOBILE ? 60e3 : 5 * 60e3)))) cloudSync(); }, 30000);
+    document.addEventListener('visibilitychange', () => { if (MOBILE && document.hidden) cloudSync(); });
     // 1.21: Chrome sync — pull now, then whenever another computer pushes
     pullSync();
     try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.swSyncN !== undefined || (area === 'sync' && Object.keys(ch).some(k2 => k2.startsWith('swSync')))) { clearTimeout(pullSync._t); pullSync._t = setTimeout(pullSync, 1500); } }); } catch (e) { /* ignore */ }
