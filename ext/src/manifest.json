@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Scapewatch Coach",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmBUPKuG7DAr4ruuLejgvlGIJTmc71t2VnKNY7qQSy3JhiYQ7JQSlWl23iGQK61fMtkL6n2J2DZnsB3s/aHf7w7W1xZDIXSovzhXwsH0OqANa4g4h4rB7MDuUy/R2ZZLEZBbtmw9Q/8GcFK7cIRMzhV+QLlW+qgTP5ZtP1xUJSxA7c1M3c6PvhO4IW4S0EyHJbv76bPmjej31ja+PpaKH42c7J4rRr7WBAJhgqF//zxiuhW7iql9/SurRaD7EtsCrQu7eCqrWajxzL3q6Qyok94+pCLMe/Aq4js+nden8sX1N1ng0Ze1Q7AZvNOy+SwXB9UT4nf+yxq0GwaoLwPRKgwIDAQAB",
   "description": "Read-only helper for Scapewatch: recommends queue picks and order for the most XP per hour, and shares what it learns between your devices.",
   "icons": {

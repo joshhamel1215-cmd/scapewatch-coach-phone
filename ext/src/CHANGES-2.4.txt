@@ -1,0 +1,7 @@
+SCAPEWATCH COACH 2.4.0 (2026-12-23)
+- Order: Slay tasks for the same monster, or for monsters within ~20 s of each other, stay in the order they already have in
+  the queue (settleOrder() in content.js, called from assign()). Quantity no longer matters. Quest steps keep their order.
+- Phone text (high priority) when a lucky Slay task gets into the next 3 rows: put The Extender on (checkExtender(),
+  cfg.phoneExt, swExt). Once per task; replaces the ordinary lucky text if both would go out together.
+- Fix: lucky Slay texts now stay quiet when Combat is off.
+- Tests: ext/src/tests/order.js, alerts.js, upd.js.

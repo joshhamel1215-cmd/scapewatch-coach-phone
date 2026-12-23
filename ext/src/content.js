@@ -21,7 +21,7 @@
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
     useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true,
-    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLuck: true, phoneDrop: true, hideOnApps: true, hidePanelOnApps: true, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
+    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLuck: true, phoneDrop: true, phoneExt: true, hideOnApps: true, hidePanelOnApps: true, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
   let cfg = { ...DEFAULTS };
   let DATA = null;
   let lastSlots = null, activeQuests = new Set();
@@ -791,17 +791,46 @@
   // 2.3: text for each lucky task as it turns up. A task that drops out of view for a moment isn't new again, and what was
   // already there is remembered over a refresh.
   let luckySeen = null;
-  function checkLucky(slots) {
+  // 2.4: a lucky Slay task is worth stretching with The Extender (some kills don't count toward the task, all XP still does),
+  // so say so once when one gets into the next three rows. Only for the option you picked or the Coach would pick.
+  let extSeen = null;
+  function checkExtender(q) {
+    const told = new Set(); if (!extSeen || !lastSlots || !lastPlan || cfg.combat === false) return told;
+    const now = Date.now(), here = {}, all = {}, at = {}; let ch = false, pos = 0, secs = 0;
+    const e = currentEstimate(q); let timed = !q.current || !!(e && e.secs !== null); if (e && e.secs) secs = e.secs;
+    q.slots.forEach(row => {
+      if (row[0].parked) return;
+      pos++;
+      const sl = lastSlots.find(x => x[0].rowSig === row[0].rowSig) || [], sel = row.find(o => o.selected);
+      const cur = sel && sl.find(x => optKey(x.src) === optKey(sel)), pick = lastPlan.chosen.order.find(x => x.rowSig === row[0].rowSig);
+      const x = [cur, pick].find(y => y && y.lucky && y.skill === 'kill' && !y.low);
+      if (x) { all[x.label] = (all[x.label] || 0) + 1; if (pos <= EXT_ROWS) { here[x.label] = (here[x.label] || 0) + 1; at[x.label] = { x, pos, secs: timed ? secs : null, unset: x !== cur }; } }
+      const run = cur || pick; if (run) secs += run.secs + run.bankSecs; else timed = false;
+    });
+    for (const [k2, n] of Object.entries(here)) {
+      if (extSeen[k2] && n <= extSeen[k2].n) continue;
+      const a = at[k2]; extSeen[k2] = { n, t: now }; ch = true; told.add(k2);
+      alertOnce('ext|' + k2 + '|' + now, 'Lucky Slay coming up: Extender time', `${k2} is #${a.pos} in your queue${a.secs !== null ? `, starts in about ${dur(a.secs)}` : ''}. Put The Extender on before it starts.${a.unset ? ' Pick the lucky option in that row too.' : ''}`, 'ext');
+    }
+    for (const [k2, v] of Object.entries(extSeen)) {
+      if (all[k2] >= v.n) { if (now - v.t > 20e3) ch = true; v.t = now; }
+      else if (now - v.t > 60e3) { if (all[k2]) extSeen[k2] = { n: all[k2], t: now }; else delete extSeen[k2]; ch = true; }
+    }
+    if (ch) set({ swExt: extSeen });
+    return told;
+  }
+  const EXT_ROWS = 3;
+  function checkLucky(slots, told) {
     if (!luckySeen || !slots) return;
     const now = Date.now(), cnt = {}, ex = {}; let ch = false;
     slots.forEach(sl => sl.forEach(o => {
-      if (!o.lucky || (o.skill === 'slay' && cfg.combat === false)) return;
+      if (!o.lucky || (o.skill === 'kill' && cfg.combat === false)) return;
       if (cfg.luckyMinTier > 0 && !(o.lTier >= cfg.luckyMinTier)) return;
       cnt[o.label] = (cnt[o.label] || 0) + 1; ex[o.label] = o;
     }));
     for (const [k2, n] of Object.entries(cnt)) {
       const was = luckySeen[k2];
-      if (!was || n > was.n) { const o = ex[k2]; phonePush('lucky', 'Lucky task', `${k2} @ ${o.node.name} (row ${o.slotNo})`); luckySeen[k2] = { n, t: now }; ch = true; }
+      if (!was || n > was.n) { const o = ex[k2]; if (!told || !told.has(k2)) phonePush('lucky', 'Lucky task', `${k2} @ ${o.node.name} (row ${o.slotNo})`); luckySeen[k2] = { n, t: now }; ch = true; }
       else if (n === was.n) { if (now - was.t > 20e3) ch = true; was.t = now; }
     }
     for (const [k2, v] of Object.entries(luckySeen)) if (now - v.t > 60e3 && (cnt[k2] || 0) < v.n) { if (cnt[k2]) luckySeen[k2] = { n: cnt[k2], t: now }; else delete luckySeen[k2]; ch = true; }
@@ -1141,9 +1170,35 @@
 
   // Match each plan step to the live queue. Identical slots are interchangeable, so a step prefers the
   // matching row that's already in its target position.
+  // 2.4: Slay tasks at the same spot (or a few steps apart) can run in any order for the same XP, so keep them the way they
+  // already sit in the queue instead of asking for the biggest first. Different steps of one quest keep their order.
+  const NEAR_SECS = 20, NEAR_TOTAL = 30;
+  function settleOrder(plan, rows) {
+    const ord = plan.chosen.order, T = plan.travel, kill = o => o.skill === 'kill';
+    if (!T || !plan.start) return;
+    const used = new Set(), at = new Map();
+    ord.forEach(st => { const r = rows.find(x => x.sig === st.rowSig && !used.has(x)); if (r) { used.add(r); at.set(st, r.pos); } });
+    const walk = o2 => o2.reduce((a, o, i) => a + P.leg(T, i ? P.endOf(o2[i - 1]) : plan.start, o), 0);
+    const tidy = (a, b, extra) => {   // steps a..b-1 in queue order, if that's (nearly) free
+      const g = ord.slice(a, b); if (g.length < 2 || g.some(o => !at.has(o))) return true;
+      if (g.some((x, i) => x.qk && g.some((y, j) => j > i && y.qk === x.qk && y.qn !== x.qn))) return false;
+      const g2 = g.slice().sort((x, y) => at.get(x) - at.get(y)); if (g2.every((x, i) => x === g[i])) return true;
+      const next = ord.slice(0, a).concat(g2, ord.slice(b)), d = walk(next) - walk(ord);
+      if (d > extra) return false;
+      ord.splice(a, b - a, ...g2); plan.chosen.walk += d; return true;
+    };
+    const runs = near => {
+      const out = []; let a = 0;
+      for (let i = 1; i <= ord.length; i++) if (i === ord.length || !(kill(ord[i]) && kill(ord[i - 1]) && near(ord[i - 1], ord[i]))) { if (i - a > 1) out.push([a, i]); a = i; }
+      return out;
+    };
+    for (const [a, b] of runs((x, y) => x.node === y.node)) tidy(a, b, 1);
+    for (const [a, b] of runs((x, y) => T.T(x.node, y.node) <= NEAR_SECS)) tidy(a, b, NEAR_TOTAL);
+  }
   function assign(plan, q) {
     if (!plan) return null;
     const rows = q.slots.map((opts, i) => ({ opts, pos: i + 1, sig: opts[0].rowSig }));
+    try { settleOrder(plan, rows); } catch (e) { /* keep the plan's own order */ }
     const used = new Set();
     return plan.chosen.order.map((st, k) => {
       const cands = rows.filter(r => r.sig === st.rowSig && !used.has(r));
@@ -1468,13 +1523,13 @@
   const phoneOn = () => !!((cfg.phoneTopic || '').trim() || (cfg.phoneHook || '').trim());
   function phonePush(kind, title, message) {
     if (!phoneOn()) return;
-    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: cfg.phoneLuck !== false, drop: cfg.phoneDrop !== false, test: true }[kind];
+    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: cfg.phoneLuck !== false, drop: cfg.phoneDrop !== false, ext: cfg.phoneExt !== false, test: true }[kind];
     if (!want) return;
-    const now = Date.now(), gap = ['test', 'drop', 'lucky'].includes(kind) ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes; 2.3: every new item and every new lucky task gets its own
+    const now = Date.now(), gap = ['test', 'drop', 'lucky', 'ext'].includes(kind) ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes; 2.3: every new item and every new lucky task gets its own
     if (lastPhone[kind] && now - lastPhone[kind] < gap) return;
     lastPhone[kind] = now;
     try {
-      chrome.runtime.sendMessage({ type: 'swc-phone', topic: (cfg.phoneTopic || '').trim(), hook: (cfg.phoneHook || '').trim(), title: 'Scapewatch: ' + title, message, high: kind === 'low' || kind === 'idle' }, r => {
+      chrome.runtime.sendMessage({ type: 'swc-phone', topic: (cfg.phoneTopic || '').trim(), hook: (cfg.phoneHook || '').trim(), title: 'Scapewatch: ' + title, message, high: kind === 'low' || kind === 'idle' || kind === 'ext' }, r => {
         void chrome.runtime.lastError;
         if (kind === 'test') flash(r && r.ok ? 'Test sent — check your phone.' : 'Test failed: ' + ((r && r.err) || 'no answer from the extension'));
       });
@@ -3348,6 +3403,7 @@
         <label>Phone: queue running low</label><input type="checkbox" id="plq" ${cfg.phoneLow !== false ? 'checked' : ''}>
         <label>Phone: idle</label><input type="checkbox" id="pid" ${cfg.phoneIdle !== false ? 'checked' : ''}>
         <label>Phone: new lucky task${cfg.luckyMinTier > 0 ? ` (T${cfg.luckyMinTier} and up)` : ''}</label><input type="checkbox" id="plk" ${cfg.phoneLuck !== false ? 'checked' : ''}>
+        <label>Phone: lucky Slay in the next 3 rows (Extender reminder)</label><input type="checkbox" id="pex" ${cfg.phoneExt !== false ? 'checked' : ''}>
         <label>Phone: new item for your collection</label><input type="checkbox" id="pdr" ${cfg.phoneDrop !== false ? 'checked' : ''}>
         <label><button class="btn" id="pgen">Make topic</button></label><button class="btn" id="ptest">Send test alert</button>
       </div>`;
@@ -3385,6 +3441,7 @@
       bind('plq', 'phoneLow', el => el.checked);
       bind('pid', 'phoneIdle', el => el.checked);
       bind('plk', 'phoneLuck', el => el.checked);
+      bind('pex', 'phoneExt', el => el.checked);
       bind('pdr', 'phoneDrop', el => el.checked);
       $('pgen').addEventListener('click', () => { if (!cfg.phoneTopic) { cfg.phoneTopic = 'swcoach-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); store.save(); } render(true); flash(`Topic: ${cfg.phoneTopic} — subscribe to it in the ntfy app, then Send test alert.`); });
       $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text for new items, lucky tasks, and when your queue needs fixing, runs low, or you go idle.'); });
@@ -3967,7 +4024,7 @@
       }
       q.slots.forEach(s => s.forEach(o => { if (o.selected && o.mat && o.mat.color) alertOnce('mat|' + o.name + '|' + o.mat.text, 'Low materials', `${o.name}: ${o.mat.text}`); }));
     }
-    try { if (lastPlan && q.slots.length) checkLucky(lastSlots); } catch (e) { /* ignore */ }
+    try { if (lastPlan && q.slots.length) checkLucky(lastSlots, checkExtender(q)); } catch (e) { /* ignore */ }
     afterTick(q, skills);
     render();
     try { drawHud(); } catch (e) { /* ignore */ }
@@ -4003,7 +4060,7 @@
     peers = (await store.load('swPeers')) || {};
     devId = await store.load('swDev'); if (!devId) { devId = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); set({ swDev: devId }); }
     syncCfgT = await store.load('swSyncCfgT'); if (syncCfgT === undefined || syncCfgT === null) { syncCfgT = hadCfg ? 1 : 0; set({ swSyncCfgT: syncCfgT }); }
-    luckySeen = (await store.load('swLucky')) || {};
+    luckySeen = (await store.load('swLucky')) || {}; extSeen = (await store.load('swExt')) || {};
     owned = (await store.load('swOwned')) || {}; colOff = (await store.load('swColOff')) || {}; tipLog = (await store.load('swTips')) || [];
     cloud = { ...cloud, ...((await store.load('swCloud')) || {}) }; cfgSig = JSON.stringify(sharedCfg());
     computeCalib();
