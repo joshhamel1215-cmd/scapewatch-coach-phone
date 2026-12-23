@@ -1,0 +1,6 @@
+SCAPEWATCH COACH 2.5.0 (2026-12-23)
+- Gear advisor compares for the style of the weapon you wear: attack + 2x strength (gearVal()), ammo only if it works with that
+  style, specials only within their own family, off-hands never with a two-handed weapon. New: best set you own per style.
+- Weak to: each monster's two lowest defences (weakTo()) on the Mobs tab, on Plan steps and in Tips.
+- Tips: necklace grid (5 styles x T1-T5, neckHtml()) and the road to the next Mastery trial (trialHtml()): total level, skills
+  under the bar, dungeon/Fortress unlocks, clears left, quickest levels, one-tap focus.

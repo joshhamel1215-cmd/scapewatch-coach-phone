@@ -364,7 +364,13 @@
     let score = 0;
     const add = o => { if (!o || typeof o !== 'object') return; for (const [k2, v] of Object.entries(o)) if (typeof v === 'number' && !/speed|tier|level|req|value|price|weight/i.test(k2)) score += v; };
     add(it.stats); add(it.bonuses); add(eq && eq.stats); add(eq && eq.bonuses);
-    return { slot, tier: Number.isFinite(tier) ? tier : 0, score, style: it.attackStyle || (eq && eq.attackStyle) || null };
+    // 2.5: real attack and strength per style, so gear is compared for the style you fight with
+    const S = { ...(eq && eq.stats), ...(eq && eq.bonuses), ...it.stats, ...it.bonuses, ...it }, n = k2 => (typeof S[k2] === 'number' ? S[k2] : 0);
+    const st = { stab: n('stabAttack'), slash: n('slashAttack'), crush: n('crushAttack'), range: n('rangeAttack'), magic: n('magicAttack'), melee_s: n('meleeStrength'), range_s: n('rangeStrength'), magic_s: n('magicStrength'),
+      def: n('stabDefense') + n('slashDefense') + n('crushDefense') + n('rangeDefense') + n('magicDefense') + 5 * n('dodge') };
+    const lab = (nm.match(/\[(T\d+|Chaos|God)\]/) || [])[1] || 'T' + (Number.isFinite(tier) ? tier : 0);   // what the game calls it (a [T5] necklace has tier 4 inside)
+    return { slot, tier: Number.isFinite(tier) ? tier : 0, lab, score, style: it.attackStyle || (eq && eq.attackStyle) || null, st, speed: n('attackSpeed') || 3, two: !!it.twoHanded,
+      only: it.meleeOnly ? ['stab', 'slash', 'crush'] : Array.isArray(it.allowedStyles) && slot === 'ammo' ? it.allowedStyles : null, sp: it.special ? it.special.id : null, need: it.special && (it.special.requiresStyle || []).length ? it.special.requiresStyle : null, keep: !!(it.vampiricHeal || (it.passives && it.passives.length)) };
   }
   const PAIR = { cook: 'fish', smith: 'mine', craft: 'forage', imbue: 'invoke', brew: 'farm' };
   const GATHER = Object.values(PAIR);
@@ -376,6 +382,7 @@
   };
   const outOf = x => { const o = x.output || x.outputs || x.product; if (typeof o === 'string') return o; if (Array.isArray(o)) return o[0] && (o[0].itemId || o[0].id || o[0]); return (o && (o.itemId || o.id)) || x.outputItemId || x.itemId || x.activityId || null; };
   const normAct = t => String(t || '').replace(/^(\[[^\]]*\]\s*)+/, '').trim().toLowerCase();
+  const mobDef = mt => { const d = { stab: mt.stabDefense, slash: mt.slashDefense, crush: mt.crushDefense, range: mt.rangeDefense, magic: mt.magicDefense }; return Object.values(d).every(v => typeof v === 'number') ? d : null; };
   async function loadData() {
     const get = f => fetch('/shared/data/' + f, { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
     const [mobs, nodes, items, raidsJ, ...acts] = await Promise.all([get('mobs.json'), get('nodes.json'), get('items.json'), get('raids.json'), ...SKILLS.map(s => get('activities/' + s + '.json'))]);
@@ -409,7 +416,7 @@
         const rare = (e.rareDrops || []).map(d => 1 / (d.oneInChance || 1e9)).sort((a, b) => a - b);  // rarest first
         const drops = (e.rareDrops || []).map(d => ({ id: d.itemId, name: itemName[d.itemId] || prettify(d.itemId || '?'), qty: d.quantity || 1, p: 1 / (d.oneInChance || 1e9), one: d.oneInChance,
           key: (e.name || '').toLowerCase() + '|' + d.itemId + '|' + (d.quantity || 1) }));
-        mob[(e.name || '').toLowerCase()] = { name: e.name, life: mt.life || 20, slay: mt.slayXPOnKill || Math.floor((mt.life || 20) / 2), spirit: typeof mt.spiritXPOnKill === 'number' ? mt.spiritXPOnKill : Math.floor((mt.life || 20) / 2), node: nodeName[e.nodeId] || e.name, rare, drops, slayReq: e.slayRequired || 1 };
+        mob[(e.name || '').toLowerCase()] = { name: e.name, life: mt.life || 20, slay: mt.slayXPOnKill || Math.floor((mt.life || 20) / 2), spirit: typeof mt.spiritXPOnKill === 'number' ? mt.spiritXPOnKill : Math.floor((mt.life || 20) / 2), node: nodeName[e.nodeId] || e.name, rare, drops, slayReq: e.slayRequired || 1, def: mobDef(mt) };
       }
       for (const mt of Object.values(types)) if (!mob[mt.name.toLowerCase()]) mob[mt.name.toLowerCase()] = { life: mt.life, slay: mt.slayXPOnKill || 0, node: mt.name, rare: [], drops: [] };
     }
@@ -1910,6 +1917,7 @@
   }
   $('min').addEventListener('click', () => { cfg.collapsed = !cfg.collapsed; store.save(); render(); });
   $('gear').addEventListener('click', () => { cfg.showSettings = !cfg.showSettings; store.save(); render(); });
+  $('body').addEventListener('change', e => { const n = e.target.dataset && e.target.dataset.trialkc; if (!n) return; cfg.trialKc = { ...(cfg.trialKc || {}), [n]: Math.max(0, Math.round(Number(e.target.value) || 0)) }; store.save(); render(true); });
   $('body').addEventListener('input', e => { const cf = { clRepo: 'repo', clTok: 'token', clName: 'name' }[e.target.id]; if (cf) { cst.form[cf] = e.target.value; return; } if (e.target.id === 'bankQ') { cfg.bankQ = e.target.value; clearTimeout(window.__swq); window.__swq = setTimeout(() => { store.save(); const el = shadow.activeElement; render(true); const n = $('bankQ'); if (n && el && el.id === 'bankQ') { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); } });
   $('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) { cfg.tab = t.dataset.t; store.save(); render(true); } });
   $('body').addEventListener('click', e => {
@@ -1937,6 +1945,8 @@
     if (qfB) { const kq = qfB.dataset.qfocus; if (cfg.questFocus === kq) { cfg.questFocus = null; cfg.questFocusName = null; } else { cfg.questFocus = kq; cfg.questFocusName = qfB.dataset.qname; } store.save(); lastQueueSig = ''; tick(); render(true); flash(cfg.questFocus ? `Quest focus: ${cfg.questFocusName} — its tasks count +${cfg.questFocusBoost ?? 30}% and stack at one spot.` : 'Quest focus off.'); return; }
     const sk = e.target.closest('[data-focus]');
     if (sk) { const s = sk.dataset.focus; cfg.focusSet = isFocus(s) ? cfg.focusSet.filter(x => x !== s) : [...(cfg.focusSet || []), s]; store.save(); lastQueueSig = ''; tick(); return; }
+    const rf = e.target.closest('[data-roadfocus]');
+    if (rf) { cfg.focusSet = [...new Set([...(cfg.focusSet || []), ...rf.dataset.roadfocus.split(',')])]; store.save(); lastQueueSig = ''; tick(); render(true); return; }
     const gf = e.target.closest('[data-gfocus]');
     if (gf) { const s = gf.dataset.gfocus; if (!isFocus(s)) cfg.focusSet = [...(cfg.focusSet || []), s]; store.save(); lastQueueSig = ''; tick(); return; }
     const gd = e.target.closest('[data-gdel]');
@@ -2236,7 +2246,7 @@
         return `<button class="oc${on ? ' on' : ''}${x.low ? ' lo' : ''}${x.lucky ? ' lk' : ''}${questMatters(x, chosen) ? ' qs' : ''}" ${attrs} title="${esc(tip)}">${on && isLocked(x) ? '<span class="pin"></span>' : ''}<span class="on1">${cornerMark(x)}${icon(sk2)}${tr !== undefined ? `<i>T${tr}</i>` : ''}<em>${esc(shortName(x.label))}</em>${x.scrollStop ? '<span title="Treasure-scroll stop">📜</span>' : ''}</span><span class="on2"><span class="${nb ? 'nb' : ''}">${nb ? 'no bank' : 'bank ' + mmss(bankS)}</span>${dl !== null ? `<span class="dl${dl > 15 ? ' up' : Math.abs(dl) < 15 ? ' eq' : ''}">${deltaTxt(dl)}</span>` : `<span>${kc(pickRate(x, prevNode, travel))}/h</span>`}</span></button>`;
       }).join('');
       html += `<li class="st ${done ? 'ok' : 'do'}"><div class="r1"><b>${i + 1}</b><span class="a ${done ? 'ok' : ''}">${esc(act)}</span>${tags}<span class="w" title="Walk here from the previous stop">${w < 1 ? 'same spot' : 'walk ' + mmss(w)}</span></div>
-        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
+        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.skill === 'kill' && weakTo((parseName(o.label) || {}).what).length ? `<div class="m" style="margin-left:30px">Weak to ${weakTxt(parseName(o.label).what)}</div>` : ''}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
     });
     html += '</ol>' + parkHtml() + '<div class="key"><span><i style="box-shadow:inset 0 0 0 1.5px var(--gold)"></i>Lucky</span><span><i style="box-shadow:inset 0 0 0 1.5px var(--blue)"></i>Quest step</span><span><i style="background:var(--sel)"></i>Plan pick</span><span><b class="cn mat" style="position:static">!</b>Low materials</span><span><b class="cn drop" style="position:static"></b>Missing drops</span><span><b style="color:#ff8a80">−280</b>&nbsp;whole plan loses 280/h if you pick it</span><span><b class="rrh s1" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s2" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s3" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b>Reroll (darker = bigger gain)</span></div>';
     if (top !== chosen) html += `<div class="alt">Without the extra lucky/quest picks: ${k(top.xph)}/hr (keeping them costs ~${k(top.xph - chosen.xph)}/hr).</div>`;
@@ -2351,9 +2361,18 @@
     if (sg.length) html += '<div class="m" style="margin:2px 0 3px"><b style="color:var(--l1)">Closest pairs you can fight</b> (same tier, by real walking time)</div>' + sg.map(x => `<div class="m" style="display:flex;align-items:center;gap:6px;margin-bottom:2px"><span style="flex:1">${esc(x.a.name)} + ${esc(x.b.name)} <span style="color:var(--l3)">· ${x.secs !== null ? mmss(x.secs) + ' walk apart' : Math.round(x.d) + 'px apart'}</span></span><button class="btn mini" data-pairuse="${esc(x.a.name.toLowerCase() + '|' + x.b.name.toLowerCase())}">Use</button></div>`).join('');
     return html;
   }
+  // 2.5: the two attack types a monster defends worst against (its lowest defence numbers)
+  function weakTo(nm) { const m = DATA && DATA.mob[String(nm || '').toLowerCase()]; return m && m.def ? Object.entries(m.def).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([s2, d]) => ({ s: s2, d })) : []; }
+  const weakTxt = nm => { const w = weakTo(nm), mine = wornStyle(); return w.map(x => `<b style="color:${x.s === mine ? 'var(--green)' : 'var(--l1)'}" title="${cap(x.s)} defence ${x.d}">${x.s}</b>`).join(' or '); };
+  function weakHtml() {
+    const sl = (lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1, ms = Object.values(DATA.mob).filter(m => m.name && m.def && m.slayReq).sort((a, b) => b.slayReq - a.slayReq), mine = wornStyle();
+    const row = m => `<tr${m.slayReq > sl ? ' style="opacity:.55"' : ''}><td>${esc(m.name)}</td><td style="text-align:left">${weakTxt(m.name)}</td><td>${m.slayReq}</td></tr>`, head = '<tr><th>Monster</th><th style="text-align:left">Weak to</th><th>Slay</th></tr>';
+    const near = ms.filter(m => m.slayReq > sl - 10 && m.slayReq <= sl + 9), rest = ms.filter(m => !near.includes(m));
+    return `<div class="sec">What each monster is weak to</div><table>${head}${near.map(row).join('')}</table><details class="more"><summary>All monsters</summary><table>${head}${rest.map(row).join('')}</table></details><div class="alt">The two attack types it defends worst against, weakest first.${mine ? ` Green = what you're using now (${mine}).` : ''}</div>`;
+  }
   function mobsHtml() {
     const rows = Object.values(mobStats).filter(m => m.kills > 0).sort((a, b) => b.kills - a.kills);
-    let html = pairHtml() + '<div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills.</div>';
+    let html = pairHtml() + (DATA ? weakHtml() : '') + '<div class="sec">Your fights</div><div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills.</div>';
     if (!rows.length) return html + '<div class="msg">No kills tracked yet — do a Slay task and they\'ll show up here.</div>' + foodHtml();
     html += '<table><tr><th>Monster</th><th>Kills</th><th>Slay/kill</th><th>XP/kill</th><th>Sec/kill</th><th>XP/hr</th></tr>';
     for (const m of rows) {
@@ -2457,7 +2476,7 @@
       html += '</table><div class="alt">When one of these shows up in your queue, the plan already knows whether you have enough materials.</div>';
     }
     // gear check: best gear in your bank per slot vs what you're wearing
-    html += gearAdviceHtml(items, name);
+    html += gearAdviceHtml(items, name) + gearHtml(items, name);
     // changes this session
     const st = bank.start && bank.start.items;
     if (st) {
@@ -2476,46 +2495,25 @@
   }
   function gearAdviceHtml(items, name) {
     const A = gearAdvice(items), G = DATA.gear || {};
-    const nm = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="" style="width:16px;height:16px;vertical-align:-3px;image-rendering:pixelated"> ${esc(name(id))} <span style="color:var(--l3)">T${G[id].tier}</span>`;
-    const vs = id => { const c = A.cur[G[id].slot]; return c ? ` <span class="m">instead of ${esc(name(c))} (T${G[c].tier})</span>` : ' <span class="m">— nothing there yet</span>'; };
+    const nm = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="" style="width:16px;height:16px;vertical-align:-3px;image-rendering:pixelated"> ${esc(name(id))} <span style="color:var(--l3)">${G[id].lab}</span>`;
+    const vs = id => { const c = A.cur[G[id].slot]; return c ? ` <span class="m">instead of ${esc(name(c))} (${G[c].lab})</span>` : ' <span class="m">— nothing there yet</span>'; };
     let html = `<div class="sec">Gear advisor${A.wornFam ? ` · ${A.wornFam}` : ''}</div>`;
     if (!A.known) html += '<div class="m" style="margin-bottom:4px">Open your equipment screen once so this compares with what you\'re wearing (for now it compares with the best gear in your bank).</div>';
+    const plus = id => { const g = G[id], c = G[A.cur[g.slot]], fam = (MELEE.includes(A.st) ? 'melee' : A.st) + '_s', d = k2 => g.st[k2] - (c ? c.st[k2] : 0), n = v => (v > 0 ? '+' : '') + v; return ` <span class="m">(${n(d(A.st))} ${A.st} attack, ${n(d(fam))} strength)</span>`; };
     const block = (title, list, fn) => (list.length ? `<div class="m" style="margin:6px 0 2px"><b style="color:var(--l1)">${title}</b></div>` + list.slice(0, 4).map(fn).join('') : '');
-    html += block('Wear now (in your bank)', A.wear, id => `<div class="m">⬆ ${cap(G[id].slot)}: ${nm(id)}${vs(id)}</div>`);
-    html += block('Make now (you have the materials and level)', A.make, x => `<div class="m">${icon(x.R.s)} ${cap(G[x.id].slot)}: ${nm(x.id)}${vs(x.id)}</div>`);
+    html += block('Wear now (in your bank)', A.wear, id => `<div class="m">⬆ ${cap(G[id].slot)}: ${nm(id)}${vs(id)}${plus(id)}</div>`);
+    html += block('Make now (you have the materials and level)', A.make, x => `<div class="m">${icon(x.R.s)} ${cap(G[x.id].slot)}: ${nm(x.id)}${vs(x.id)}${plus(x.id)}</div>`);
     html += block('One material short', A.almost, x => `<div class="m">${icon(x.R.s)} ${nm(x.id)} — need ${x.miss.qty.toLocaleString()} ${esc(name(x.miss.id))}, have ${x.have.toLocaleString()}</div>`);
-    html += block('Worth hunting (monster drops)', A.hunt, x => `<div class="m">${cap(G[x.id].slot)}: ${nm(x.id)} from ${esc(x.m.name)} (1/${x.d.one.toLocaleString()}${x.m.slayReq ? ` · Slay ${x.m.slayReq}` : ''})</div>`);
+    html += block('Worth hunting (monster drops)', A.hunt, x => `<div class="m">${cap(G[x.id].slot)}: ${nm(x.id)} from ${esc(x.m.name)} (1/${x.d.one.toLocaleString()}${x.m.slayReq ? ` · Slay ${x.m.slayReq}` : ''})${plus(x.id)}</div>`);
     if (!A.wear.length && !A.make.length && !A.almost.length && !A.hunt.length) html += '<div class="m">✓ Nothing better to wear, make or hunt right now.</div>';
-    else html += `<div class="alt">Compared by tier, then total stats${A.wornFam ? `; weapons only against ${A.wornFam} weapons, since that's what you're using` : ''}. Wearing gear may need combat levels the Coach can't check.</div>`;
+    else html += `<div class="alt">Compared for ${A.wornFam || 'your'} damage: attack and strength in the style of the weapon you're wearing. Arrows and missiles never count for melee. Wearing gear may need combat levels the Coach can't check.</div>`;
     return html;
   }
+  // 2.5: the best set you own for each style, so you can switch to what a monster is weak to
   function gearHtml(items, name) {
-    const G = DATA.gear || {}, eq = bank.equipped || {};
-    const better = (a, b) => !b || a.tier > b.tier || (a.tier === b.tier && a.score > b.score);
-    const bestBy = {};
-    for (const id of Object.keys(items)) {
-      const g = G[id]; if (!g || !(items[id] > 0)) continue;
-      const key = g.slot + (g.slot === 'mainhand' && g.style ? '|' + g.style : '');
-      if (better(g, bestBy[key] && G[bestBy[key]])) bestBy[key] = id;
-    }
-    const keys = Object.keys(bestBy);
-    if (!keys.length) return '';
-    const known = !!bank.eqKnown || Object.keys(eq).length >= 2;
-    let html = '<div class="sec">Gear check</div>', ups = 0;
-    const rows = [];
-    for (const key of keys.sort()) {
-      const [slot, style] = key.split('|'), id = bestBy[key], g = G[id];
-      const wornId = eq[slot], w = wornId && G[wornId];
-      if (known) {
-        if (w && !better(g, w)) continue;
-        if (slot === 'mainhand' && w && w.style && style && w.style !== style) continue; // only compare weapons of the same style
-        ups++;
-        rows.push(`<div class="m">⬆ <b style="color:#7fe0a0">${cap(slot)}</b>: ${esc(name(id))} (T${g.tier})${w ? ` instead of ${esc(name(wornId))} (T${w.tier})` : ' — nothing worn there'}</div>`);
-      } else rows.push(`<div class="m"><b style="color:var(--l1)">${cap(slot)}${style ? ' (' + style + ')' : ''}</b>: ${esc(name(id))} (T${g.tier})</div>`);
-    }
-    if (known) html += ups ? rows.join('') + '<div class="alt">Better gear sitting in your bank (if your levels allow it). Weapons are only compared with the same attack style.</div>' : '<div class="m">✓ You\'re wearing the best gear you have in the bank.</div>';
-    else html += '<div class="m" style="margin-bottom:3px">Best gear in your bank per slot. Open your equipment screen once and this will show only real upgrades.</div>' + rows.slice(0, 12).join('');
-    return html;
+    const order = ['mainhand', 'offhand', 'ammo', 'neck', 'cape', 'ring1', 'ring2', 'hands', 'head', 'body', 'legs', 'belt'], G = DATA.gear || {};
+    const rows = [...MELEE, 'range', 'magic'].map(st => { const b = bestSet(items, st); if (!b.mainhand) return ''; return `<div class="tip"><div><b>${cap(st)}</b> <span class="m">${esc(name(b.mainhand.id))} ${G[b.mainhand.id].lab}</span><div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:3px">${order.filter(k2 => b[k2]).map(k2 => `<img src="/assets/icons/items/${esc(b[k2].id)}.png" title="${esc(cap(k2) + ': ' + name(b[k2].id) + ' ' + G[b[k2].id].lab)}" alt="${esc(name(b[k2].id))}" style="width:22px;height:22px;image-rendering:pixelated">`).join('')}</div></div></div>`; }).filter(Boolean);
+    return rows.length ? '<div class="sec">Best set you own, by style</div>' + rows.join('') + '<div class="alt">Hover an item for its name.</div>' : '';
   }
   // "Copy page info": a short read-only summary of how the game lays out its item icons, so Claude can fix
   // readers (bank, gear, food) without anyone poking at the game. No names, chat or account details.
@@ -2883,34 +2881,67 @@
 
   // ---------- 8) gear: wear, make, hunt ----------
   const styleFam = st => (!st ? null : /range|crossbow|bow/.test(st) ? 'range' : /magic|wand|staff/.test(st) ? 'magic' : 'melee');
+  // 2.5: gear is compared for ONE fighting style: attack + 2x strength in that style (strength sets how hard you hit), and a
+  // little for defence. Item tiers aren't comparable between kinds (a T8 arrow is no use to an axe; a T5 whetstone is), so
+  // ammo that doesn't work with the style never counts.
+  const MELEE = ['stab', 'slash', 'crush'];
+  const aStyle = x => (!x ? null : MELEE.includes(x) ? x : styleFam(x));
+  const wornStyle = () => { const g = DATA && DATA.gear && DATA.gear[(bank.equipped || {}).mainhand]; return g ? aStyle(g.style) : null; };
+  function gearVal(g, st) {
+    if (!g || !g.st || !st) return -1e9;
+    if (g.slot === 'mainhand' && aStyle(g.style) !== st) return -1e9;
+    if (g.only && !g.only.includes(st)) return -1e9;
+    if (g.need && !g.need.some(x => aStyle(x) === st)) return -1e9;
+    const str = g.st[(MELEE.includes(st) ? 'melee' : st) + '_s'], off = g.st[st] + 2 * str;   // max hit in the game = level x (strength + 64) / 640
+    if (g.slot === 'ammo' && str <= 0) return -1e9;
+    // weapons: per second. 130 = that 64 plus about what the rest of your gear adds, which a faster weapon uses more often
+    return g.slot === 'mainhand' ? (off + 260) * 3 / g.speed : off + g.st.def / 1000;   // defence only breaks ties
+  }
+  // the best thing you have (worn or banked) in every slot for a style
+  function bestSet(items, st) {
+    const G = DATA.gear || {}, out = {};
+    for (const id of new Set([...Object.values(bank.equipped || {}), ...Object.keys(items).filter(i => items[i] > 0)])) {
+      const g = G[id]; if (!g || g.slot === 'special') continue; const v = gearVal(g, st); if (v < -1e8) continue;
+      if (!out[g.slot] || v > out[g.slot].v) out[g.slot] = { id, v };
+    }
+    if (out.mainhand && G[out.mainhand.id].two) delete out.offhand;
+    return out;
+  }
   function gearAdvice(items) {
-    const G = DATA.gear || {}, eq = bank.equipped || {}, known = !!bank.eqKnown || Object.keys(eq).length >= 2;
-    const better = (a, b) => !b || a.tier > b.tier || (a.tier === b.tier && a.score > b.score);
-    const lv = lastSkills || {};
-    // what you have per slot: worn (if known) or the best in your bank
-    const cur = {};
-    if (known) for (const [slot, id] of Object.entries(eq)) if (G[id]) cur[slot] = id;
-    for (const id of Object.keys(items)) { const g = G[id]; if (g && items[id] > 0 && !known && better(g, cur[g.slot] && G[cur[g.slot]])) cur[g.slot] = id; }
-    const wornFam = cur.mainhand && G[cur.mainhand] ? styleFam(G[cur.mainhand].style) : null;
-    const beats = (id) => { const g = G[id]; if (!g) return false; if (g.slot === 'mainhand' && wornFam && styleFam(g.style) !== wornFam) return false; const c = cur[g.slot]; return better(g, c && G[c]) && id !== c; };
-    const wear = [], make = [], almost = [], hunt = [];
-    if (known) for (const id of Object.keys(items)) if (items[id] > 0 && beats(id)) wear.push(id);
+    const G = DATA.gear || {}, eq = bank.equipped || {}, known = !!bank.eqKnown || Object.keys(eq).length >= 2, lv = lastSkills || {};
+    const banked = Object.keys(items).filter(id => G[id] && items[id] > 0);
+    const cur = {}; if (known) for (const [slot, id] of Object.entries(eq)) if (G[id]) cur[slot] = id;
+    const wp = cur.mainhand || banked.filter(id => G[id].slot === 'mainhand').sort((a, b) => G[b].tier - G[a].tier || G[b].score - G[a].score)[0];
+    const st = wp ? aStyle(G[wp].style) : null, wornFam = st;
+    if (!st) return { known, cur, wear: [], make: [], almost: [], hunt: [], wornFam: null };
+    const own = {}; for (const [slot, x] of Object.entries(bestSet(items, st))) own[slot] = x.id;
+    if (!known) { Object.assign(cur, own); }
+    // id beats ref (what you wear, or the best you have) for this style
+    const beats = (id, ref) => {
+      const g = G[id], r = ref && G[ref], v = gearVal(g, st); if (!g || v < -1e8 || id === ref) return false;
+      if (g.slot === 'special' && (!r || r.sp !== g.sp)) return false;              // different specials do different things
+      if (g.slot === 'offhand' && wp && G[wp].two) return false;                    // no hand free
+      if (g.slot === 'mainhand' && r && r.two !== g.two) return false;
+      if (r && r.keep && !g.keep) return false;                                     // lifesteal and passives are your call
+      return v > (r ? Math.max(-1e6, gearVal(r, st)) : 0) + (g.st.def > (r && r.st ? r.st.def : 0) ? 0.004 : 0.9);
+    };
+    const gain = id => gearVal(G[id], st) - (cur[G[id].slot] ? Math.max(0, gearVal(G[cur[G[id].slot]], st)) : 0);
+    const top = (l, f) => { const by = {}; l.forEach(x => { const id = f(x), sl = G[id].slot; if (!by[sl] || gain(id) > gain(f(by[sl]))) by[sl] = x; }); return Object.values(by).sort((a, b) => gain(f(b)) - gain(f(a))); };
+    const ref = slot => { const a = cur[slot], b = own[slot]; return a && b ? (gearVal(G[b], st) > gearVal(G[a], st) ? b : a) : a || b; };
+    const wear = known ? top(banked.filter(id => beats(id, cur[G[id].slot])), x => x) : [], make = [], almost = [], hunt = [];
     for (const [id, R] of Object.entries(DATA.recipe || {})) {
-      if (!G[id] || !beats(id)) continue;
+      if (!G[id] || !beats(id, ref(G[id].slot))) continue;
       const L = (lv[R.s] && lv[R.s].lvl) || 0; if (L < R.req) continue;
       const miss = R.mats.filter(m => (items[m.id] || 0) < m.qty);
       if (!miss.length) make.push({ id, R }); else if (miss.length === 1) almost.push({ id, R, miss: miss[0], have: items[miss[0].id] || 0 });
     }
     const slayL = (lv.slay && lv.slay.lvl) || 1;
     for (const m of Object.values(DATA.mob)) for (const d of m.allDrops || []) {
-      if (!G[d.id] || !beats(d.id) || (m.slayReq || 1) > slayL + 5) continue;
+      if (!G[d.id] || !beats(d.id, ref(G[d.id].slot)) || (m.slayReq || 1) > slayL + 5) continue;
       hunt.push({ id: d.id, m, d });
     }
-    const rank = (a, b) => G[b.id || b].tier - G[a.id || a].tier || G[b.id || b].score - G[a.id || a].score;
-    wear.sort(rank); make.sort(rank); almost.sort(rank);
-    hunt.sort((a, b) => G[b.id].tier - G[a.id].tier || b.d.p - a.d.p);
-    const seenH = new Set(); const hunt2 = hunt.filter(h => { const key = G[h.id].slot; if (seenH.has(key + h.id)) return false; seenH.add(key + h.id); return true; });
-    return { known, cur, wear, make, almost, hunt: hunt2, wornFam };
+    const seenH = new Set(), hunt2 = hunt.sort((a, b) => gain(b.id) - gain(a.id) || b.d.p - a.d.p).filter(h => !seenH.has(h.id) && seenH.add(h.id));
+    return { known, cur, wear, make: top(make, x => x.id), almost: top(almost, x => x.id), hunt: hunt2, wornFam, st };
   }
 
   // ---------- 10) reports ----------
@@ -3175,16 +3206,63 @@
     return `<table>${row(`Coach's picks (${c.n} task${c.n === 1 ? '' : 's'})`, c.r === null ? '—' : kc(c.r) + '/h', 'XP per hour while working, walking not included')}${row(`Your own picks (${m.n})`, m.r === null ? '—' : kc(m.r) + '/h', 'Tasks where you chose something else')}${pr.length ? row('Did as well as predicted', `${good} of ${pr.length}`, 'At least 90% of the predicted XP per hour') : ''}${rr.length ? row(`Rerolls that helped`, `${rr.filter(x => x.a > 0).length} of ${rr.length}`) : ''}${tl.length ? row('Daily tools used where suggested', `${tl.filter(x => x.f).length} of ${tl.length}`) : ''}</table>
       ${tr.n >= 3 ? `<div class="m">Rerolls have given ${Math.round(tr.raw * 100)}% of what was predicted, so the Coach now counts them at ${Math.round(tr.f * 100)}%.</div>` : ''}`;
   }
+  // 2.5: necklaces. Five styles, five tiers; every T5 one comes from the Ancient Demon.
+  function neckHtml() {
+    const G = DATA.gear || {}, src = {}, sl = (lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1;
+    for (const m of Object.values(DATA.mob)) for (const d of m.allDrops || []) if (/^(stab|slash|crush|range|magic)_amulet_t\d$/.test(d.id) && G[d.id]) src[d.id] = { m, d };
+    if (!Object.keys(src).length) return '';
+    const st = [...MELEE, 'range', 'magic'], has = id => !!owned[id] || !!(src[id] && col[src[id].d.key]), id = (s2, t) => `${s2}_amulet_t${t}`;
+    let h = '<div class="sec">Necklaces</div><table><tr><th></th>' + [1, 2, 3, 4, 5].map(t => `<th>T${t}</th>`).join('') + '</tr>' + st.map(s2 => `<tr><td>${cap(s2)}</td>${[1, 2, 3, 4, 5].map(t => `<td title="${src[id(s2, t)] ? esc(src[id(s2, t)].m.name + ', 1 in ' + src[id(s2, t)].d.one.toLocaleString()) : ''}">${has(id(s2, t)) ? '<b style="color:var(--green)">✓</b>' : '<span style="color:var(--orange)">✗</span>'}</td>`).join('')}</tr>`).join('') + '</table>';
+    // per style: the next one above the best you have
+    const next = st.map(s2 => { const best = [5, 4, 3, 2, 1].find(t => has(id(s2, t))) || 0; return best < 5 && src[id(s2, best + 1)] ? { s2, t: best + 1, ...src[id(s2, best + 1)] } : null; }).filter(Boolean);
+    next.filter(x => x.t < 5).forEach(x => { const r = mobRates(x.m.name); h += `<div class="tip">${itemImg(x.d.id)}<div><b>${esc(x.d.name)} T${x.t}</b> <span class="m">${esc(x.m.name)}, 1 in ${x.d.one.toLocaleString()} (~${dur(x.d.one * r.secPerKill)})</span><div class="m">Weak to ${weakTxt(x.m.name)}.${sl - x.m.slayReq >= 10 ? ' It\'s 10+ levels under you, so this is for the item, not XP.' : ''}</div></div></div>`; });
+    const t5 = st.filter(s2 => !has(id(s2, 5)) && src[id(s2, 5)]);
+    if (t5.length) {
+      const x = src[id(t5[0], 5)], r = mobRates(x.m.name), n = killsToFinish(t5.map(s2 => src[id(s2, 5)].d.p)), first = 1 / t5.reduce((a, s2) => a + src[id(s2, 5)].d.p, 0);
+      h += `<div class="tip">${itemImg(id(t5[0], 5))}<div><b>T5: ${t5.map(cap).join(', ')}</b> <span class="m">${esc(x.m.name)}, 1 in ${x.d.one.toLocaleString()} each</span><div class="m">${sl < x.m.slayReq ? `Needs Slay ${x.m.slayReq} (you're ${sl}). ` : ''}Weak to ${weakTxt(x.m.name)}. First one after ~${Math.round(first).toLocaleString()} kills (~${dur(first * r.secPerKill)}), all ${t5.length} after ~${Math.round(n / 100) * 100} (~${dur(n * r.secPerKill)}${r.measured ? '' : ', estimated'}).</div></div></div>`;
+    }
+    return h;
+  }
+  // 2.5: the next Mastery trial: what it asks for, what you have, and the cheapest levels to get there
+  const TRIALS = [['Feeble', 20, 900, 20, 'lucky_stamp'], ['Dire', 40, 1500, 50, 'bounty_seal'], ['Savage', 60, 2100, 110, 'masters_writ'], ['Fell', 70, 2400, 130, 'fourth_option'], ['Ancient', 80, 2700, 180, 'globe_of_skills_t2']], TRIAL_KC = [100, 250, 500, 1000, 3000];
+  const ALL30 = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay', 'vigor', 'delve', 'fortify', 'luck', 'alms', 'fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'plunder', 'barter', 'bard', 'discover'];
+  const QUEUE_SK = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'plunder', 'barter', 'bard', 'discover', 'vigor'];
+  function trialHtml() {
+    const sk = lastSkills || {}, have = ALL30.filter(s2 => sk[s2] && sk[s2].lvl); if (have.length < 30) return '';
+    let i = 0; TRIALS.forEach((t, j) => { if (owned[t[4]]) i = j + 1; }); if (i === 3 && owned.globe_of_skills_t1) i = 4;
+    if (i >= TRIALS.length) return '';
+    const [nm, L, T, Q] = TRIALS[i], n = i + 1, low = nm.toLowerCase(), tot = have.reduce((a, s2) => a + sk[s2].lvl, 0), under = have.filter(s2 => sk[s2].lvl < L).sort((a, b) => sk[a].lvl - sk[b].lvl);
+    const un = [[`dungeon_glyph_t${n}`, `${nm} Dungeon Glyph (fast clear)`], [`dungeon_tablet_t${n}`, `${nm} Dungeon Tablet (${TRIAL_KC[i].toLocaleString()} clears)`], [`chaos_glyph_${low}`, `Chaos ${nm} Glyph`], [`chaos_tablet_${low}`, `Chaos ${nm} Tablet`], [`gauntlet_banner_t${n}`, `Fortress Banner T${n}`], [`gauntlet_ledger_t${n}`, `Fortress Ledger T${n}`]];
+    const miss = un.filter(([id]) => !owned[id]), line = (ok2, t) => `<div class="m" style="margin:3px 0"><b style="color:${ok2 ? 'var(--green)' : 'var(--orange)'}">${ok2 ? '✓' : '✗'}</b> ${t}</div>`;
+    let h = `<div class="sec">Road to the ${nm} Trial</div>`;
+    h += line(tot >= T, `Total level <b>${tot.toLocaleString()}</b> / ${T.toLocaleString()}${tot < T ? ` (${T - tot} to go)` : ''}`);
+    h += line(!under.length, under.length ? `Every skill at ${L}: ${under.map(s2 => `${cap(s2)} ${sk[s2].lvl}`).join(', ')}` : `Every skill at ${L}`);
+    h += line(!miss.length, miss.length ? `Still missing: ${miss.map(x => esc(x[1])).join(', ')}` : 'All six dungeon and Fortress unlocks');
+    h += `<div class="m" style="margin:3px 0"><b>?</b> ${Q} quests finished. The Coach can't count them: check the quest's page in the game.</div>`;
+    if (miss.some(x => x[0].startsWith('dungeon_tablet'))) {
+      const kc2 = Math.max(0, Math.min(TRIAL_KC[i], (cfg.trialKc || {})[low] || 0));
+      h += `<div class="m" style="margin:6px 0">${nm} Dungeon clears so far: <input type="number" min="0" max="${TRIAL_KC[i]}" data-trialkc="${low}" value="${kc2 || ''}" placeholder="from the game" style="width:96px;background:var(--fill);color:var(--l1);border:1px solid var(--sep);border-radius:6px;padding:3px 6px">${kc2 ? ` ${(TRIAL_KC[i] - kc2).toLocaleString()} left, ~${dur((TRIAL_KC[i] - kc2) * 180)} at 3 min each` : ''}</div>`;
+    }
+    // cheapest next levels: skills under the bar first, then whatever gives a level soonest
+    const cost = s2 => { const v = sk[s2], r = rateFor(s2) || goalRate(s2), x = v.xp !== null && v.xp !== undefined ? v.xp : XP_TABLE[v.lvl]; return r && r.rate > 0 && XP_TABLE[v.lvl + 1] ? { s: s2, left: Math.max(0, XP_TABLE[v.lvl + 1] - x), hrs: Math.max(0, XP_TABLE[v.lvl + 1] - x) / r.rate } : null; };
+    const cheap = QUEUE_SK.map(cost).filter(Boolean).sort((a, b) => a.hrs - b.hrs).slice(0, 5);
+    if ((tot < T || under.length) && cheap.length) h += `<div class="m" style="margin-top:6px"><b style="color:var(--l1)">Quickest levels right now</b></div><table>${cheap.map(x => `<tr><td>${icon(x.s)} ${cap(x.s)} ${sk[x.s].lvl} → ${sk[x.s].lvl + 1}</td><td>${kc(x.left)} XP</td><td>~${dur(x.hrs * 3600)}</td></tr>`).join('')}</table>`;
+    const style = under.filter(s2 => ['focus', 'surge', 'sight', 'draw', 'strike', 'heft'].includes(s2));
+    if (style.length) h += `<div class="m" style="margin-top:4px">${style.map(cap).join(', ')} only go${style.length > 1 ? '' : 'es'} up by fighting that way: use ${[...new Set(style.map(s2 => (/focus|surge/.test(s2) ? 'magic' : /sight|draw/.test(s2) ? 'range' : 'melee')))].join(' or ')} on Slay monsters weak to it.</div>`;
+    const want = under.filter(s2 => QUEUE_SK.includes(s2));
+    if (want.length && want.some(s2 => !isFocus(s2))) h += `<div style="margin-top:6px"><button class="btn" data-roadfocus="${want.join(',')}" title="Adds these to your focus skills, so the plan stops marking them down">Focus the plan on ${want.map(cap).join(', ')}</button></div>`;
+    return h;
+  }
   const itemImg = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="">`;
   function tipsHtml() {
     const tt = toolTips(), ch = chaseList().slice(0, 6), rl = raidList();
     const names = l => l.slice(0, 4).map(d => { const f = toolFam(d.id); return (f ? `T${f.t} ` : '') + esc(d.name); }).join(', ') + (l.length > 4 ? ` +${l.length - 4} more` : '');
-    let h = '<div class="sec" style="margin-top:0">Daily tools</div>';
+    let h = '<div class="sec" style="margin-top:0">Daily tools</div>'; const road = trialHtml(), neck = neckHtml();
     if (!tt.have.length) h += '<div class="m">You don\'t have the Lucky Stamp, Bounty Seal or Master\'s Writ yet (or your bank hasn\'t been read). They come from the Mastery trial quests.</div>';
     else if (!lastPlan) h += '<div class="m">Waiting for your queue.</div>';
     else if (!tt.ready.length) h += `<div class="m">Used for today. New ones at ${resetTxt()}.</div>`;
     else h += tt.tips.map(x => `<div class="tip">${itemImg(TOOLS[x.t].id)}<div><b>${esc(x.title)}</b><div class="m">${esc(x.why)}</div></div></div>`).join('') + `<div class="m">${tt.tips.length ? 'Use them' : 'Ready, but nothing in this queue is worth one yet. Use them'} before ${resetTxt()}, when they reset.</div>`;
-    h += scrollsHtml();
+    h += road + scrollsHtml() + neck;
     h += '<div class="sec">Drops worth chasing</div>' + (ch.length ? ch.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.m.name)}</b> <span class="m">~${x.hrs < 1 ? Math.max(1, Math.round(x.hrs * 60)) + ' min' : x.hrs < 10 ? x.hrs.toFixed(1) + ' h' : Math.round(x.hrs) + ' h'} per new drop${x.measured ? '' : ' (estimate)'}</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}. ` : ''}${x.miss.length > x.up.length ? `${x.up.length ? 'Also m' : 'M'}issing ${names(x.miss.filter(d => !x.up.includes(d)))}.` : ''}${x.low ? ' 10+ levels under you, so low XP.' : ''}</div></div></div>`).join('') : '<div class="m">You have every unique drop you can get at your Slay level.</div>');
     if (rl.length) h += '<div class="sec">Dungeons</div>' + rl.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.r.name)}</b> <span class="m">${x.r.rare.length - x.miss.length}/${x.r.rare.length}, ~${Math.max(1, Math.round(x.runs))} runs per new rare</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}.` : `Missing ${names(x.miss)}.`}</div></div></div>`).join('');
     h += '<div class="sec">What paid off</div>' + resultsHtml();
