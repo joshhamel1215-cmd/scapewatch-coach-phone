@@ -1,0 +1,10 @@
+const { chromium } = require('/opt/npm-tools/node_modules/playwright');
+(async () => { const X='/home/claude/coach/src';
+ const c = await chromium.launchPersistentContext('/tmp/ext'+Date.now(), { channel:'chromium', headless:true, args:[`--disable-extensions-except=${X}`,`--load-extension=${X}`] });
+ await c.route('https://play.scapewatch.com/**', r => new URL(r.request().url()).pathname==='/' ? r.fulfill({contentType:'text/html',body:'<body><div>Idle</div></body>'}) : r.fulfill({status:404,body:''}));
+ const sw = c.serviceWorkers()[0] || await c.waitForEvent('serviceworker',{timeout:15000}); 
+ const p = await c.newPage(); const errs=[]; p.on('pageerror',e=>errs.push(e.message)); await p.goto('https://play.scapewatch.com/'); await p.waitForTimeout(3000);
+ console.log('version', await sw.evaluate(()=>chrome.runtime.getManifest().version), 'panel', await p.evaluate(()=>!!document.getElementById('sw-coach-host')), 'errs', errs);
+ console.log('bad path', await sw.evaluate(()=>swcCloud({repo:'a/b',path:'../x',method:'GET'})));
+ console.log('real call', JSON.stringify(await sw.evaluate(()=>swcCloud({repo:'a/b',path:'',method:'GET',token:'x'}))));
+ await c.close(); })().catch(e=>{console.error(e);process.exit(1)});

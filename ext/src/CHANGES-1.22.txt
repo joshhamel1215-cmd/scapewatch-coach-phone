@@ -1,0 +1,37 @@
+SCAPEWATCH COACH 1.22.0 — why, food, phone alerts
+
+Install from ONE permanent folder: C:\Users\17087\ScapewatchCoach
+ - Before removing your old Coach: Coach > Stats > History > "Download backup".
+ - chrome://extensions > Remove the old Scapewatch Coach > "Load unpacked" > pick C:\Users\17087\ScapewatchCoach.
+ - F5 on the game, open the Backup card, "Restore from file…" with that backup.
+ - From 1.21 on the Coach has a fixed ID, so it keeps its data no matter which folder it's loaded from.
+
+New
+- "Why" chip next to each step circle: why the Coach took that option over the next-best one in the row, and by
+  how much of the whole plan's XP/hr ("food +4%", "walk +2%", "quest", "≈ tie" = either is fine). Hover for the
+  full sentence. Same line ("Why: …") under each step on the Plan tab. Off switch in ⚙.
+- Food runway on the summary line: 🍖7.5k→2.1k = bank food now → after the queue, or "out@6" in red when it runs
+  out during step 6. Hover for how many kills your food covers at your measured food per kill.
+- "now 11.8k" on the summary line: your ACTUAL XP/hr this session (working + walking) next to the plan's estimate.
+  Green = at least 90% of the plan, yellow = 70–90%, red = under 70%.
+- ↻N on the summary line: how many rows are worth rerolling (the orange ↻ circles on those rows).
+- Tab title: "⏱12h42m · ✎3 | Scapewatch" — time left in the queue and rows to fix; "⚠ Queue 4m" when it's low,
+  "💤 Idle" when nothing is running. Visible on the taskbar / Remote Desktop. Off switch in ⚙.
+- Phone alerts (⚙ → Phone alerts). Free ntfy app: press "Make topic", install ntfy on the phone, subscribe to that
+  topic, press "Send test alert". Or paste a Discord webhook. You get a text when:
+    * the queue has been out of order for 2+ minutes (lists each row: move / pick, plus rows worth rerolling)
+    * the queue is about to run out
+    * you've gone idle
+    * (optional) a lucky task shows up
+  At most one text of each kind every 5 minutes. Only works while Chrome is open on the game.
+
+1.22.1 — Quest focus
+- New "Quest" bar on the Plan tab (under Focus): one chip per quest that has a task in your queue (·N = how many
+  options). Tap one to focus it; tap again to turn it off.
+- Focused quest: every task for it — any step, and every extra copy of the same step — counts +30% (⚙ "Quest focus:
+  its tasks count this % more"). They get picked and, being at the same spot, run back to back with no walking.
+  Extra copies still pay no quest reward (only normal XP); the boost is for the walking saved.
+- Other quests: their reward share and "keep quest" status are ignored while a focus is on, so they stop pulling
+  picks to other towns.
+- Why chip: "focus +X%" when that's the reason. Fixed: "quest kept" showed on rows whose pick wasn't a quest step;
+  those now say "≈ tie".

@@ -1,0 +1,54 @@
+2.2.0 (2026-12-22)
+- Updates itself. The Coach is downloaded from joshhamel1215-cmd/scapewatch-coach-phone, folder ext/, when the game page
+  loads (checked again every 30 minutes). Needs "Allow User Scripts" on once per computer (chrome://extensions > Details).
+  If a new version doesn't start twice in a row, the last working one runs. Status: Stats > Sync.
+
+2.1.2 (2026-12-22, included in 2.2.0)
+- Fights use your own measured kill times. Before, the game's Dashboard estimate replaced them and made combat look
+  much slower than it is.
+- Scrolls are measured: scrolls per Bard action (by tier), steps and finished scrolls per Discover action. See Tips.
+  Until there's enough data it uses the game's odds. Shared between devices.
+- Bard counts less as your scrolls fill up; Discover counts less as they run out. The plan puts them in the order that
+  wastes the least (before: every Bard = 1 scroll, every Discover = 1 scroll).
+- A short, low-XP task can't win a row over one that pays clearly more per hour and in total (walking included).
+
+2.1.1 (2026-12-22)
+- A task worth 0 (a monster 10+ Slay levels under you) no longer wins a row over a real task just for being short.
+  It's still used when it's your current quest step, or when the whole row is worth 0.
+- Time per kill for monsters you haven't fought is now estimated from all your measured fights, on every device.
+
+SCAPEWATCH COACH 2.1.0 (2026-12-22): one version, shared learning, bank ticks, tips
+
+Built from 1.22.1 (home PC "msi", at Josh's request) plus the phone 2.0 fixes. The same code now runs on
+computers (extension) and the phone (bookmark). NOT included: 1.23's Home tab, potions, raid advisor and new look,
+which only exist on the other computer ("pc").
+
+SHARING (Stats > Sync)
+- Uses a private GitHub repo. Each device writes only devices/<its id>.json and reads the others.
+- Shared: kill speeds, food per kill, measured tasks, walks, bank-route habits, task offers, sessions, collection ticks,
+  finished quests, unlocked items, newest bank reading, settings, reroll and daily-tool results.
+- Not shared: panel position and size, per-queue picks, the Discord webhook, the GitHub key.
+- Nothing is counted twice: a device's newer numbers replace its older ones.
+- Settings: the newest change wins. A device that joins takes the settings already in the repo.
+- Un-ticking an item on one device un-ticks it on all.
+- Computers check every 5 minutes and save at most every 5 minutes. The phone checks every 2 minutes while open.
+- Replaces Chrome sync once connected. Refuses a public repo.
+
+BANK
+- Gear, tools and unlocks seen in the bank or worn are remembered for good, even after selling.
+- Owning a monster's unique drop checks it off by itself, unless you or the game's own log said no.
+
+TIPS TAB
+- Daily tools: best task for the Lucky Stamp and Bounty Seal, and what to write with the Master's Writ. Reads which
+  are still unused today from the queue. Reset is 00:00 UTC.
+- Drops worth chasing: hours per new drop for each monster, upgrades over what you own first.
+- Dungeons: missing rares and runs per new one.
+- What paid off: XP/hr of the Coach's picks vs your own, rerolls that helped, tools used where suggested.
+- Learns: after 3 rerolls, the promised reroll gain is scaled by what rerolls really gave.
+
+ALSO
+- Lucky Slay tasks are now valued with their 2x Slay XP (before, their extra XP wasn't counted).
+- From the phone version: the game's own Dashboard numbers, lucky T4+ always picked, same queue = same answer.
+- Rows with a 4th option work.
+
+Still read-only: it never clicks, hovers or types in the game.
