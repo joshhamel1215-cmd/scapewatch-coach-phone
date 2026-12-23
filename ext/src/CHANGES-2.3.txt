@@ -1,0 +1,9 @@
+SCAPEWATCH COACH 2.3.0 (2026-12-23)
+- Phone text for every new collection item, read from the game's own "New Collection! Received ..." chat lines
+  (monster uniques with progress, raids, chests, shinies; a monster's shared/common drops are left out).
+  Needs the Game channel and its Collections category switched on in the game's chat.
+- Phone text for each new lucky task at cfg.luckyMinTier (T4) and up. On by default (cfg.phoneLuck; the old phoneLucky is unused).
+  Drop and lucky texts skip the 5-minute limit; a refresh doesn't repeat them (swLucky).
+- Opening any app on the game's left menu (.modal-overlay) hides the marks, timer and Coach panel until it's closed
+  (cfg.hideOnApps, cfg.hidePanelOnApps, Overlay tab). The Dashboard only hides what it covers.
+- Build: ext/src/build/release.sh. Test: ext/src/tests/alerts.js.

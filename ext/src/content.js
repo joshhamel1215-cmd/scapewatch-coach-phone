@@ -21,7 +21,7 @@
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
     useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true,
-    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLucky: false, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
+    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLuck: true, phoneDrop: true, hideOnApps: true, hidePanelOnApps: true, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
   let cfg = { ...DEFAULTS };
   let DATA = null;
   let lastSlots = null, activeQuests = new Set();
@@ -766,6 +766,47 @@
       markItem(m[4].trim().toLowerCase(), m[3], m[2] ? Number(m[2]) : null, 'from chat');
     }
   }
+  // 2.3: the game's own "New Collection! Received [T2] Silk Thread as a Feeble Treant drop." lines. Only your own first-time
+  // items get one, and they're never replayed after a refresh. Ticks the item off and texts your phone. A monster's shared
+  // and common drops stay out, like everywhere else in the Coach.
+  const seenNew = new Set(), dropSent = new Map();
+  function scanNewItems() {
+    document.querySelectorAll('.chat-message.chat-msg-game').forEach(el => {
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/New Collection! Received/i.test(t) || seenNew.has(t)) return;
+      seenNew.add(t);
+      const m = t.match(/New Collection! Received (?:an? (?=SHINY ))?(.+?) (?:as an? (.+?) (?:drop|milestone)|from (?:an? |the )?(.+?))\.(?: \+[\d,.]+ .*)?$/i); if (!m) return;
+      const item = m[1], src = (m[2] || m[3]).replace(/^(\[[^\]]*\]\s*)+/, ''), mb = m[2] && DATA ? DATA.mob[src.toLowerCase()] : null;
+      let tail = '';
+      if (mb) {
+        const n = normItem(item), d = mb.allDrops.find(x => normItem(x.name) === n);
+        if (d) { markItem(src.toLowerCase(), item, null, 'from chat'); if (!d.unique) return; tail = ` (${mb.drops.filter(x => col[x.key]).length}/${mb.drops.length})`; }
+      }
+      const key = normItem(item) + '|' + src.toLowerCase(), now = Date.now();
+      if (now - (dropSent.get(key) || 0) < 10 * 60e3) return;
+      dropSent.set(key, now);
+      alertOnce('drop|' + key + '|' + now, 'New item', `${item} from ${src}${tail}`, 'drop');
+    });
+  }
+  // 2.3: text for each lucky task as it turns up. A task that drops out of view for a moment isn't new again, and what was
+  // already there is remembered over a refresh.
+  let luckySeen = null;
+  function checkLucky(slots) {
+    if (!luckySeen || !slots) return;
+    const now = Date.now(), cnt = {}, ex = {}; let ch = false;
+    slots.forEach(sl => sl.forEach(o => {
+      if (!o.lucky || (o.skill === 'slay' && cfg.combat === false)) return;
+      if (cfg.luckyMinTier > 0 && !(o.lTier >= cfg.luckyMinTier)) return;
+      cnt[o.label] = (cnt[o.label] || 0) + 1; ex[o.label] = o;
+    }));
+    for (const [k2, n] of Object.entries(cnt)) {
+      const was = luckySeen[k2];
+      if (!was || n > was.n) { const o = ex[k2]; phonePush('lucky', 'Lucky task', `${k2} @ ${o.node.name} (row ${o.slotNo})`); luckySeen[k2] = { n, t: now }; ch = true; }
+      else if (n === was.n) { if (now - was.t > 20e3) ch = true; was.t = now; }
+    }
+    for (const [k2, v] of Object.entries(luckySeen)) if (now - v.t > 60e3 && (cnt[k2] || 0) < v.n) { if (cnt[k2]) luckySeen[k2] = { n: cnt[k2], t: now }; else delete luckySeen[k2]; ch = true; }
+    if (ch) set({ swLucky: luckySeen });
+  }
   // 2) the game's Collection log window, whenever you have it open: rows like "Feeble Goblin 13/17 · 76.5% · 275 loot rolls"
   //    with one icon per item. Only trusted when the number of ticked icons matches the game's own count.
   function scanCollectionWindow() {
@@ -1006,7 +1047,7 @@
     const autoLucky = !!(o.lucky && lRule && !(p.verb === 'kill' && (cfg.combat === false || foodLow)));
     return { label: o.name, gameUsed, autoLucky, luckyGap: lGap, tierGap: tGap, tierF, src: o, rowSig: o.rowSig, node, secs, perUnit, qty: p.qty, xp, slayXp: slay, wxp,
       bankSecs: bk.secs, bankTrips: bk.loads, end: bk.end, via: bk.via, bankWalks: bk.walks, lucky: o.lucky, quest: !!o.quest, low, skill, note, colNote, colMiss, matShort, qxp, qNote, lump: qw,
-      xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN,
+      xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN, lTier,
       scT: p.tier || 0, scN: skill === 'bard' ? p.qty * bardRate(p.tier || 0) * (o.lucky ? 2 : 1) : skill === 'discover' ? p.qty * stepRate() : 0,
       gameNote, scrollStop, qk: o.questStep && o.questName ? o.questName.toLowerCase() : null, qn: o.questStep ? o.questStep.n : null, qm: o.questStep ? o.questStep.m : null, qName: o.questName || null, qFuture: !!(o.questStep && o.questStep.future) };
   }
@@ -1427,9 +1468,9 @@
   const phoneOn = () => !!((cfg.phoneTopic || '').trim() || (cfg.phoneHook || '').trim());
   function phonePush(kind, title, message) {
     if (!phoneOn()) return;
-    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: !!cfg.phoneLucky, test: true }[kind];
+    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: cfg.phoneLuck !== false, drop: cfg.phoneDrop !== false, test: true }[kind];
     if (!want) return;
-    const now = Date.now(), gap = kind === 'test' ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes
+    const now = Date.now(), gap = ['test', 'drop', 'lucky'].includes(kind) ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes; 2.3: every new item and every new lucky task gets its own
     if (lastPhone[kind] && now - lastPhone[kind] < gap) return;
     lastPhone[kind] = now;
     try {
@@ -1719,6 +1760,7 @@
     .seg{display:flex;padding:2px;background:var(--fill);border-radius:8px;margin:0 0 10px}
     .seg button{all:unset;cursor:pointer;flex:1;text-align:center;padding:3px 0;font-size:12px;font-weight:500;color:var(--l1);border-radius:6px}
     .seg button.on{background:var(--sel);font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.24)}
+    :host(.appopen) #ov,:host(.appopen) #ov *,:host(.appopen) #hud,:host(.appopen) #hud *,:host(.appall) *{visibility:hidden !important;pointer-events:none !important}
     .tth{opacity:0 !important;pointer-events:none !important;transition:opacity .08s}
     .qp{display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(28,28,30,.9);box-shadow:0 0 0 .5px rgba(255,255,255,.16),0 4px 12px rgba(0,0,0,.5);pointer-events:auto}
     .qb{all:unset;box-sizing:border-box;position:relative;width:var(--qs,28px);height:var(--qs,28px);border-radius:7px;background:#2c2c2e;display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:.55;touch-action:manipulation}
@@ -2180,6 +2222,8 @@
       ${row('showRerollHint', 'Reroll hint', 'Orange ↻ left of a row when the reroll advisor says rerolling it is worth the credits')}
       ${row('showDropDots', 'Missing-drop dots', 'Purple dot on a Slay option when that monster still has unique drops you don\'t have')}
       ${row('hideUnderTips', 'Get out of the way of game pop-ups', 'Anything of the Coach\'s that sits on top of a game pop-up fades out until it closes')}
+      ${row('hideOnApps', 'Hide while a game app is open', 'Opening Bank, Quests, Collections or anything else on the left side hides everything on this list and the task timer until you close it. The Dashboard only hides what it covers')}
+      ${row('hidePanelOnApps', '…and hide this Coach panel too', 'The panel comes back when you close the app')}
       ${row('showSummary', 'Summary line', 'XP/hr, slots to change, food, scrolls — above the current task')}
       ${row('showBankTags', 'Bank-walk times', 'Walk to the nearest bank in the corner of every option icon')}
       ${row('showBadges', 'Numbers on the icons', 'Small step numbers on the icons (only when step circles are off)')}
@@ -3303,7 +3347,8 @@
         <label>Phone: queue out of order</label><input type="checkbox" id="pfx" ${cfg.phoneFix !== false ? 'checked' : ''}>
         <label>Phone: queue running low</label><input type="checkbox" id="plq" ${cfg.phoneLow !== false ? 'checked' : ''}>
         <label>Phone: idle</label><input type="checkbox" id="pid" ${cfg.phoneIdle !== false ? 'checked' : ''}>
-        <label>Phone: lucky task</label><input type="checkbox" id="plk" ${cfg.phoneLucky ? 'checked' : ''}>
+        <label>Phone: new lucky task${cfg.luckyMinTier > 0 ? ` (T${cfg.luckyMinTier} and up)` : ''}</label><input type="checkbox" id="plk" ${cfg.phoneLuck !== false ? 'checked' : ''}>
+        <label>Phone: new item for your collection</label><input type="checkbox" id="pdr" ${cfg.phoneDrop !== false ? 'checked' : ''}>
         <label><button class="btn" id="pgen">Make topic</button></label><button class="btn" id="ptest">Send test alert</button>
       </div>`;
     }
@@ -3339,9 +3384,10 @@
       bind('pfx', 'phoneFix', el => el.checked);
       bind('plq', 'phoneLow', el => el.checked);
       bind('pid', 'phoneIdle', el => el.checked);
-      bind('plk', 'phoneLucky', el => el.checked);
+      bind('plk', 'phoneLuck', el => el.checked);
+      bind('pdr', 'phoneDrop', el => el.checked);
       $('pgen').addEventListener('click', () => { if (!cfg.phoneTopic) { cfg.phoneTopic = 'swcoach-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); store.save(); } render(true); flash(`Topic: ${cfg.phoneTopic} — subscribe to it in the ntfy app, then Send test alert.`); });
-      $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text when your queue needs fixing, runs low, or you go idle.'); });
+      $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text for new items, lucky tasks, and when your queue needs fixing, runs low, or you go idle.'); });
       $('hm').addEventListener('change', () => { const v = $('hm').value; cfg.showHud = v !== 'off'; if (v !== 'off') cfg.hudMode = v; cfg.hudPos = null; store.save(); drawHud(); });
     }
   }
@@ -3554,6 +3600,8 @@
       if (now - tipSeen.get(el) > 4000) return;          // stayed up: a panel you opened, not a hover pop-up
       out.push(r); tipHiders.push(String(el.className).slice(0, 40));
     });
+    const dp = cfg.hideOnApps === false ? null : document.getElementById('dashboard-panel'), dr = dp && dp.getBoundingClientRect();   // 2.3
+    if (dr && dr.width > 8 && dr.height > 8 && getComputedStyle(dp).visibility !== 'hidden') { out.push(dr); tipHiders.push('dashboard'); }
     return out;
   }
   setInterval(() => { try { applyTipHide(); } catch (e) { /* ignore */ } }, 1000);   // so a panel stops hiding the overlay after 4 s
@@ -3564,6 +3612,20 @@
     for (const el of ov.children) el.classList.toggle('tth', hit(el));
     h.classList.toggle('tth', hit(h));
   }
+  // 2.3: any app on the game's left-hand menu (Bank, Quests, Mobs, Collections, Settings...) opens in one window. While it's
+  // open the Coach gets out of the way; it comes back when you close it. Watching that window's style makes both instant.
+  // The Dashboard is a small panel you can keep open while playing, so only what it covers is hidden (see visibleTips).
+  let appEl = null, appObs = null;
+  function checkApp() {
+    if (!appEl || !appEl.isConnected) {
+      appEl = document.querySelector('.modal-overlay'); if (appObs) appObs.disconnect(); appObs = null;
+      if (appEl) { appObs = new MutationObserver(checkApp); appObs.observe(appEl, { attributes: true, attributeFilter: ['style', 'class'] }); }
+    }
+    const open = cfg.hideOnApps !== false && !!appEl && getComputedStyle(appEl).display !== 'none' && getComputedStyle(appEl).visibility !== 'hidden';
+    host.classList.toggle('appopen', open);
+    host.classList.toggle('appall', open && cfg.hidePanelOnApps !== false);
+  }
+  setInterval(() => { try { checkApp(); } catch (e) { /* ignore */ } }, 700);
   let tipRaf = 0;
   const schedTips = () => { if (tipRaf) return; tipRaf = requestAnimationFrame(() => { tipRaf = 0; try { applyTipHide(); } catch (er) { /* ignore */ } }); };
   ['mouseover', 'mouseout', 'scroll', 'wheel'].forEach(t => document.addEventListener(t, () => { schedTips(); setTimeout(schedTips, 150); setTimeout(schedTips, 450); }, { capture: true, passive: true }));
@@ -3787,7 +3849,7 @@
         if (p && p.verb === 'kill') { const key = p.what.toLowerCase(), v = o.col.have + '/' + o.col.total; if (colCounts[key] !== v) { if (sess.away && sess.away.open && colCounts[key] && Number(v.split('/')[0]) > Number(colCounts[key].split('/')[0])) sess.away.col.push(`${p.what} ${colCounts[key]} → ${v}`); colCounts[key] = v; cc = true; } if (o.col.rolls && colRolls[key] !== o.col.rolls) { colRolls[key] = o.col.rolls; cc = true; } }
       });
       if (cc) store.saveCol();
-      scanChat(); scanCollectionWindow(); scanTaskCollections();
+      scanNewItems(); scanChat(); scanCollectionWindow(); scanTaskCollections();
     } catch (e) { /* ignore */ }
     if (q.slots.length && !q.current && !sess.raidingNow) {
       sess.idleSince = sess.idleSince || Date.now();
@@ -3885,7 +3947,7 @@
         runRerollAdvisor(slots, start, travel, lastPlan);
         runRerollEV(slots, planSlots, start, travel, lastPlan, pcfg);
         slots.forEach(s => s.forEach(o => {
-          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`, 'lucky');
+          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`);
           if (o.quest) alertOnce('quest|' + o.label + '|' + o.src.quest, 'Quest step ready', `${o.src.quest}: ${o.label}`);
         }));
         const newRows = JSON.parse(sig)[0];
@@ -3905,6 +3967,7 @@
       }
       q.slots.forEach(s => s.forEach(o => { if (o.selected && o.mat && o.mat.color) alertOnce('mat|' + o.name + '|' + o.mat.text, 'Low materials', `${o.name}: ${o.mat.text}`); }));
     }
+    try { if (lastPlan && q.slots.length) checkLucky(lastSlots); } catch (e) { /* ignore */ }
     afterTick(q, skills);
     render();
     try { drawHud(); } catch (e) { /* ignore */ }
@@ -3940,6 +4003,7 @@
     peers = (await store.load('swPeers')) || {};
     devId = await store.load('swDev'); if (!devId) { devId = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); set({ swDev: devId }); }
     syncCfgT = await store.load('swSyncCfgT'); if (syncCfgT === undefined || syncCfgT === null) { syncCfgT = hadCfg ? 1 : 0; set({ swSyncCfgT: syncCfgT }); }
+    luckySeen = (await store.load('swLucky')) || {};
     owned = (await store.load('swOwned')) || {}; colOff = (await store.load('swColOff')) || {}; tipLog = (await store.load('swTips')) || [];
     cloud = { ...cloud, ...((await store.load('swCloud')) || {}) }; cfgSig = JSON.stringify(sharedCfg());
     computeCalib();
