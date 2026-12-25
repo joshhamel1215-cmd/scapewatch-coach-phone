@@ -60,7 +60,7 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '2.1.0-phone' }),
+      getManifest: () => ({ version: '2.1.1-phone' }),
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         if (msg && msg.type === 'swc-cloud') { swcCloud(msg).then(r => cb && cb(r)); return; }
@@ -221,7 +221,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     //    pays only if the steps before it ran earlier in this order.
     const scoreOrder = (order, idx) => {
       let cost = 0, q = 0; for (const v of order) { cost += M[q][v]; q = v; }
-      let held = cfg.scrollCount !== undefined && cfg.scrollCount !== null ? cfg.scrollCount : (cfg.hasScroll ? 1 : 0); const bad = new Set(), qDead = new Set();
+      let held = cfg.scrollCount !== undefined && cfg.scrollCount !== null ? cfg.scrollCount : (cfg.hasScroll ? 1 : 0); const bad = new Set(), qDead = new Set(), qHit = new Map();
       const ptr = Object.assign({}, cfg.questPtr || {});
       let work = 0, xp = 0, sl = 0, fl = 0, wx = 0, lump = 0;
       // 1.15: materials and food simulated through the run order. A processing task only gets full XP for the
@@ -252,19 +252,27 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const xpU = sim ? o.xpFull * mf : o.xp, wxU = sim ? o.wxpFull * mf : null;
         if (o.skill === 'bard') { if (held > 0) bad.add(v); held++; }
         else if (o.skill === 'discover') { if (held <= 0 && cfg.discoverNeedsScroll) { bad.add(v); if (bards) shortFix++; } held = Math.max(0, held - 1); }
+        // 2.1.1: a task can hold several quests and several steps of one quest. Per quest it pays at most one step, and only
+        // the step you're on at that moment of the run.
         let qOk = false;
-        if (o.qk) {
-          const cur = ptr[o.qk] !== undefined ? ptr[o.qk] : (o.qFuture ? null : o.qn);
-          if (cur !== null && o.qn === cur) { qOk = true; ptr[o.qk] = o.qn + 1; } else qDead.add(v);
+        if (o.qs) {
+          const hits = [];
+          for (const e of o.qs) {
+            if (e.off || hits.some(h => h.k === e.k)) continue;
+            const cur = ptr[e.k] !== undefined ? ptr[e.k] : (e.future ? null : e.n);
+            if (cur !== null && e.n === cur) { hits.push(e); ptr[e.k] = e.n + 1; }
+          }
+          if (hits.length) { qOk = true; qHit.set(v, hits); for (const e of hits) lump += e.lump || 0; } else qDead.add(v);
         }
         work += o.secs + o.bankSecs; xp += xpU; sl += o.slayXp;
         // running out of food mid-fight: count only a quarter of that kill task (you'd have to stop and restock)
         if (!bad.has(v)) wx += (wxU !== null ? wxU : valOf(o)) * (foodOut.has(v) ? 0.25 : 1);
-        if (!o.qk || qOk) lump += o.lump || 0;
-        if (!o.low && (o.lucky || (o.qk ? qOk && !o.qOff : o.quest))) fl++;   // 1.22.1: quests outside Quest focus don't count as kept picks
+        if (!o.low && (o.lucky || qOk)) fl++;   // 1.22.1: quests outside Quest focus don't count as kept picks
       }
+      let qFix = 0;   // a step that would pay if its task ran later in this order
+      for (const v of order) if (flat[v].qs) for (const e of flat[v].qs) if (!e.off && ptr[e.k] === e.n && !(qHit.get(v) || []).some(h => h.k === e.k)) qFix++;
       const tot = work + cost;
-      return { order, cost, bad, qDead, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 + lump, xph: (xp + sl) / tot * 3600 };
+      return { order, cost, bad, qDead, qHit, qFix, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 + lump, xph: (xp + sl) / tot * 3600 };
     };
     const evaluate = pk => {
       const idx = pk.map((k, i) => optIds[i][k]);
@@ -274,7 +282,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       let best = scoreOrder(r.order, idx);
       // something is wasted (Bard with a scroll held, Discover with none, or a quest step out of turn): try moving
       // single tasks (also when materials or food run short and another task in this queue could cover it if run earlier)
-      for (let guard = 0; reorder && guard < (best.bad.size || best.qDead.size ? idx.length : 2) && (best.bad.size || best.qDead.size || best.fix); guard++) {
+      for (let guard = 0; reorder && guard < (best.bad.size || best.qFix ? idx.length : 2) && (best.bad.size || best.qFix || best.fix); guard++) {
         let imp = null;
         const ord = best.order;
         for (let a = 0; a < ord.length; a++) for (let b = 0; b < ord.length; b++) {
@@ -290,7 +298,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       // one-time rewards (a quest's reward share) are added once, not spread over the queue's time,
       // so they decide whether to take the quest pick without making short, low-XP picks look better elsewhere
       const byOpt = m => new Map([...m].map(([v, x]) => [flat[v], x]));
-      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]),
+      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]), questHit: byOpt(b.qHit),
         short: byOpt(b.short), fed: byOpt(b.fed), foodOut: byOpt(b.foodOut), foodEnd: b.foodEnd, foodLow: b.foodLow,
         walk: b.cost, work: b.work, xp: b.xp, slay: b.sl, flags: b.fl, lump: b.lump, score: b.score, xph: b.xph };
     };
@@ -379,7 +387,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   let reroll = [];               // reroll advisor results
   const alerted = new Set();
   let killTrack = null;
-  let warmTicks = 0, warmSig = null, lastQuestPtr = {}, lastSel = null, lastPark = { run: [], park: [], parked: [], unpark: [], bar: false };
+  let warmTicks = 0, warmSig = null, lastSel = null, lastPark = { run: [], park: [], parked: [], unpark: [], bar: false };
   let dash = { t: 0, queue: {}, calib: {}, scrolls: null, quests: null, food: null };   // what the game's own Dashboard panel shows
   // 1.15: what actually happened vs what the Coach predicted, used to correct the model and for the reports
   let track = { tasks: [], walks: [] };      // finished tasks (predicted vs actual) and measured walks
@@ -818,10 +826,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const lines = [...tip.querySelectorAll('.tt-line')].map(l => txt(l));
     const mat = tip.querySelector('[data-mat-line="qty"]');
     const questLines = [...tip.querySelectorAll('.tt-quest-line')].map(l => ({ text: txt(l), future: l.classList.contains('tt-quest-future') }));
-    const curStep = questLines.find(q => /^Step/.test(q.text) && !q.future);
-    const questName = (questLines.find(q => /^Quest:/.test(q.text)) || {}).text;
-    const stepLine = curStep || questLines.find(q => /Step\s*\d+\s*\/\s*\d+/i.test(q.text));
-    const stepM = stepLine && stepLine.text.match(/Step\s*(\d+)\s*\/\s*(\d+)/i);
+    // the game lists every quest that wants this place, and under each one every step still to do there
+    const quests = []; let qName = null;
+    for (const l of questLines) {
+      const a = l.text.match(/^Quest:\s*(.+)$/), b = l.text.match(/^Step\s*(\d+)\s*\/\s*(\d+)/i);
+      if (a) qName = a[1].trim();
+      else if (b && qName) quests.push({ name: qName, k: qName.toLowerCase(), n: Number(b[1]), m: Number(b[2]), future: l.future, text: l.text });
+    }
+    const q0 = quests.find(x => !x.future) || quests[0] || null;
     const col = all.match(/Collection:\s*(\d+)\s*\/\s*(\d+)/);
     const rolls = all.match(/([\d,]+)\s*loot rolls?/);
     return {
@@ -831,9 +843,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       selected: isSelEl(o),
       optIndex: o.dataset.optionIndex !== undefined ? Number(o.dataset.optionIndex) : null,
       mat: mat ? { text: txt(mat), color: (mat.getAttribute('style') || '').match(/#[0-9a-f]{6}/i)?.[0] || null } : null,
-      questName: questName ? questName.replace(/^Quest:\s*/, '').trim() : null,
-      quest: curStep ? (questName ? questName.replace(/^Quest:\s*/, '') + ' — ' : '') + curStep.text : null,
-      questStep: stepM ? { n: Number(stepM[1]), m: Number(stepM[2]), future: !!stepLine.future } : null,
+      quests,
+      questName: q0 ? q0.name : null,
+      quest: q0 && !q0.future ? `${q0.name} — ${q0.text}` : null,
+      questStep: q0 ? { n: q0.n, m: q0.m, future: q0.future } : null,
       col: col ? { have: Number(col[1]), total: Number(col[2]), rolls: rolls ? num(rolls[1]) : null } : null,
       qtyNow: txt(o.querySelector('.icon-qty')),
       el: o
@@ -1009,7 +1022,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const sc = { count: firstNum(cl.scrolls) || list.length, ready: firstNum(cl.ready) || 0, list, t: now };
       if (JSON.stringify({ ...sc, t: 0 }) !== JSON.stringify({ ...(dash.scrolls || {}), t: 0 })) { dash.scrolls = sc; ch = true; lastQueueSig = ''; } else dash.scrolls.t = now;
     } else if (tab === 'Quests') {
-      const list = [...c.querySelectorAll('.dash-q-row')].map(r => { const pr = (txt(r.querySelector('.dash-q-xp')).match(/(\d+)\s*\/\s*(\d+)/) || []); return { name: txt(r.querySelector('.dash-q-name')), done: Number(pr[1]) || 0, of: Number(pr[2]) || 0, type: txt(r.querySelector('.dash-q-step .dash-tag')), step: txt(r.querySelector('.dash-q-step-text')), reward: txt(r.querySelector('.dash-q-sub')) }; }).filter(x => x.name);
+      const list = [...c.querySelectorAll('.dash-q-row')].map(r => { const pr = (txt(r.querySelector('.dash-q-xp')).match(/(\d+)\s*\/\s*(\d+)/) || []); return { name: txt(r.querySelector('.dash-q-name')), done: Number(pr[1]) || 0, of: Number(pr[2]) || 0, ready: /READY/i.test(txt(r.querySelector('.dash-q-xp'))), type: txt(r.querySelector('.dash-q-step .dash-tag')), step: txt(r.querySelector('.dash-q-step-text')), reward: txt(r.querySelector('.dash-q-sub')) }; }).filter(x => x.name);
       if (JSON.stringify(list) !== JSON.stringify((dash.quests || {}).list)) { dash.quests = { list, t: now }; ch = true; lastQueueSig = ''; } else dash.quests.t = now;
     } else if (tab === 'Food') {
       const cl = cells(); const heal = firstNum(cl['banked heal']);
@@ -1300,17 +1313,15 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const scrollStop = dash.scrolls && Date.now() - dash.scrolls.t < 864e5 && dash.scrolls.list.some(sc => sc.wps.some(w => w.toLowerCase() === node.name.toLowerCase()));
     // quest step: this task finishes one step, so it earns a share of the quest's reward XP and credits
     // (reward ÷ steps still left, including this one). The last step gets the whole remaining reward.
-    let qxp = 0, qw = 0, qNote = '';
-    if ((o.quest || o.questStep) && o.questName && typeof QBYNAME !== 'undefined') {
-      const qq = QBYNAME[o.questName.toLowerCase()];
+    const qs = (o.quests || []).map(e => {
+      const qq = QBYNAME[e.k], left = Math.max(1, e.m - e.n + 1), r = { k: e.k, name: e.name, n: e.n, m: e.m, future: e.future, xp: 0, lump: 0, note: '' };
       if (qq) {
-        const st = o.questStep;
-        const left = st ? Math.max(1, st.m - st.n + 1) : Math.max(1, qq.steps.length);
-        qxp = sum(qq.xp) / left;
-        qw = (Object.entries(qq.xp).reduce((a, [sk2, v]) => a + weightOf(sk2) * v, 0) + qq.cr * cfg.creditValue) / left;
-        qNote = `Quest reward share: +${k(qxp)} XP${qq.cr ? ` and ${Math.round(qq.cr / left)} credits` : ''} (${left === 1 ? 'last step — finishes the quest' : `1 of ${left} steps left`}; full reward ${k(sum(qq.xp))} XP)`;
+        r.xp = sum(qq.xp) / left;
+        r.lump = (Object.entries(qq.xp).reduce((a, [sk2, v]) => a + weightOf(sk2) * v, 0) + qq.cr * cfg.creditValue) / left;
+        r.note = `Quest reward share: +${k(r.xp)} XP${qq.cr ? ` and ${Math.round(qq.cr / left)} credits` : ''} (${left === 1 ? 'last step — finishes the quest' : `1 of ${left} steps left`}; full reward ${k(sum(qq.xp))} XP)`;
       }
-    }
+      return r;
+    });
     let wxp = low ? 0 : (p.verb === 'kill' ? xp + weightOf('slay') * slay : weightOf(skill) * xp) + bonus;
     // 1.19: tier focus. Higher tiers already pay more per action (about +40% XP per tier); on top of that each tier
     // under the best you can do counts cfg.tierFocus % less, so the plan leans to your top tiers (never below half).
@@ -1332,9 +1343,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       : (cfg.luckyTiers > 0 && lGap !== null && lGap <= cfg.luckyTiers);
     const autoLucky = !!(o.lucky && lRule && !(p.verb === 'kill' && (cfg.combat === false || foodLow)));
     return { label: o.name, gameUsed, autoLucky, luckyGap: lGap, tierGap: tGap, tierF, src: o, rowSig: o.rowSig, node, secs, perUnit, qty: p.qty, xp, slayXp: slay, wxp,
-      bankSecs: bk.secs, bankTrips: bk.loads, end: bk.end, via: bk.via, bankWalks: bk.walks, lucky: o.lucky, quest: !!o.quest, low, skill, note, colNote, colMiss, matShort, qxp, qNote, lump: qw,
+      bankSecs: bk.secs, bankTrips: bk.loads, end: bk.end, via: bk.via, bankWalks: bk.walks, lucky: o.lucky, quest: qs.some(e => !e.future), low, skill, note, colNote, colMiss, matShort, qxp: 0, qNote: '', lump: 0,
       xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN,
-      gameNote, scrollStop, qk: o.questStep && o.questName ? o.questName.toLowerCase() : null, qn: o.questStep ? o.questStep.n : null, qm: o.questStep ? o.questStep.m : null, qName: o.questName || null, qFuture: !!(o.questStep && o.questStep.future) };
+      gameNote, scrollStop, qs: qs.length ? qs : null, qLive: null, qLives: [], qk: null, qn: null, qm: null, qName: null };   // qLive, qk… are filled by markQuests once there's a plan
   }
 
   // 1.16: bank walking for one task. L = loads (one per full inventory). Each load but the last needs a round trip
@@ -1357,14 +1368,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
 
   // 1.18: which rows to park below the New Tasks bar and which parked rows to bring back up
-  function questReach(x, ptr, have) {   // can this quest option pay in this queue?  true / false / null (not a quest step)
-    if (!x.qk || !x.qn) return null;
-    const p = ptr[x.qk];
-    if (p !== undefined && x.qn < p) return null;                  // that step is already done
-    if (!x.qFuture && (p === undefined || p === x.qn)) return true; // it's the step you're on
-    if (p === undefined) return false;                              // greyed-out later step, pointer unknown
-    for (let n = p; n < x.qn; n++) if (!have.has(x.qk + '#' + n)) return false;   // a step in between isn't in the queue
-    return true;
+  // 2.1.1: per quest entry. 'now' = the step you're on, or every step before it is in this queue; 'next' = the one right after
+  // that; 'late' = further off (never suggested); null = already done.
+  function questReach(e, ptr, have) {
+    let p = ptr[e.k] !== undefined ? ptr[e.k] : (e.future ? undefined : e.n);
+    if (p === undefined) return 'late';
+    if (e.n < p) return null;
+    while (have.has(e.k + '#' + p)) p++;
+    return e.n <= p ? 'now' : e.n === p + 1 ? 'next' : 'late';
   }
   // 1.20: parking is only a SUGGESTION. Rows above the New Tasks bar are always planned as they are (a quest option
   // that can't pay yet just earns no quest reward); rows below it never run, so they stay out of the plan until you
@@ -1375,37 +1386,38 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     out.run = allSlots.filter(sl => !sl[0].parked);
     const down = allSlots.filter(sl => sl[0].parked);
     if (cfg.parking === false) { out.parked = down.map(sl => ({ slot: sl, opt: null, why: 'Parked below New Tasks' })); return out; }
-    const stepsIn = rows => { const h = new Set(); rows.forEach(sl => sl.forEach(x => { if (x.qk && x.qn) h.add(x.qk + '#' + x.qn); })); return h; };
+    const stepsIn = rows => { const h = new Set(); rows.forEach(sl => sl.forEach(x => (x.qs || []).forEach(e => { if (!e.off) h.add(e.k + '#' + e.n); }))); return h; };
     const qOpt = (sl, rows) => {   // the row's quest option and whether it can pay, given the steps in the OTHER rows
       const h = stepsIn(rows.filter(o => o !== sl));
       let best = null;
-      for (const x of sl) { const r = questReach(x, ptr, h); if (r === null) continue; if (!best || (r && !best.r) || (r === best.r && x.qn < best.x.qn)) best = { x, r }; }
+      const rank = { now: 0, next: 1, late: 2 };
+      for (const x of sl) for (const e of x.qs || []) { if (e.off) continue; const w = questReach(e, ptr, h); if (w === null) continue; if (!best || rank[w] < rank[best.w] || (w === best.w && e.n < best.e.n)) best = { x, e, w, r: w === 'now' }; }
       return best;
     };
-    const qn = x => `${x.qName || 'Quest'} step ${x.qn}/${x.qm}`;
+    const qn = e => `${e.name} step ${e.n}/${e.m}`;
     const runSteps = stepsIn(out.run), heldStep = new Set(), heldQuest = new Set();
-    if (current && current.questStep && current.questName) runSteps.add(current.questName.toLowerCase() + '#' + current.questStep.n);
+    ((current && current.quests) || []).forEach(e => { if (!e.future) runSteps.add(e.k + '#' + e.n); });
     // rows already below the bar: one per quest; extras (same quest or a step that's already above the bar) are flagged
-    const stepOf = sl => { const qo = qOpt(sl, out.run); return qo ? qo.x.qn : 99; };
+    const stepOf = sl => { const qo = qOpt(sl, out.run); return qo ? qo.e.n : 99; };
     for (const sl of down.slice().sort((a, b) => stepOf(a) - stepOf(b))) {
       const qo = qOpt(sl, out.run);
       if (!qo) { out.parked.push({ slot: sl, opt: null, why: 'Parked below New Tasks — nothing in it is waiting for a quest step' }); continue; }
-      const key = qo.x.qk + '#' + qo.x.qn;
-      if (runSteps.has(key) || heldStep.has(key)) { out.parked.push({ slot: sl, opt: qo.x, extra: true, why: `Extra copy: ${qn(qo.x)} is already in your queue — no need to keep this one parked` }); continue; }
-      if (heldQuest.has(qo.x.qk)) { out.parked.push({ slot: sl, opt: qo.x, extra: true, why: `Extra: another parked row already holds ${qo.x.qName || 'this quest'} — one parked row per quest is enough` }); continue; }
-      heldStep.add(key); heldQuest.add(qo.x.qk);
-      if (qo.r) out.unpark.push({ slot: sl, opt: qo.x, why: `Suggestion: ${qn(qo.x)} can be done now — drag it above New Tasks if you want it` });
-      else out.parked.push({ slot: sl, opt: qo.x, why: `Waiting: ${qn(qo.x)} (you're on step ${ptr[qo.x.qk] || '?'})` });
+      const key = qo.e.k + '#' + qo.e.n;
+      if (runSteps.has(key) || heldStep.has(key)) { out.parked.push({ slot: sl, opt: qo.x, extra: true, why: `Extra copy: ${qn(qo.e)} is already in your queue — no need to keep this one parked` }); continue; }
+      if (heldQuest.has(qo.e.k)) { out.parked.push({ slot: sl, opt: qo.x, extra: true, why: `Extra: another parked row already holds ${qo.e.name} — one parked row per quest is enough` }); continue; }
+      heldStep.add(key); heldQuest.add(qo.e.k);
+      if (qo.r) out.unpark.push({ slot: sl, opt: qo.x, why: `Suggestion: ${qn(qo.e)} can be done now — drag it above New Tasks if you want it` });
+      else out.parked.push({ slot: sl, opt: qo.x, why: `Waiting: ${qn(qo.e)} (you're on step ${ptr[qo.e.k] || '?'})` });
     }
     // rows above the bar whose quest option can't pay yet: suggest parking the nearest step per quest, once
     const cands = [];
-    for (const sl of out.run) { const qo = qOpt(sl, out.run); if (qo && !qo.r) cands.push({ sl, qo }); }
-    cands.sort((a, b) => a.qo.x.qn - b.qo.x.qn);
+    for (const sl of out.run) { const qo = qOpt(sl, out.run); if (qo && qo.w === 'next') cands.push({ sl, qo }); }
+    cands.sort((a, b) => a.qo.e.n - b.qo.e.n);
     for (const { sl, qo } of cands) {
-      const key = qo.x.qk + '#' + qo.x.qn;
-      if (heldStep.has(key) || heldQuest.has(qo.x.qk)) continue;   // already parked (same step or same quest)
-      heldStep.add(key); heldQuest.add(qo.x.qk);
-      out.park.push({ slot: sl, opt: qo.x, why: `Suggestion: ${qn(qo.x)} — you're on step ${ptr[qo.x.qk] || '?'}. You could pick it and park it below New Tasks until the steps before it are done. Not required: the plan still counts this row as it is.` });
+      const key = qo.e.k + '#' + qo.e.n;
+      if (heldStep.has(key) || heldQuest.has(qo.e.k)) continue;   // already parked (same step or same quest)
+      heldStep.add(key); heldQuest.add(qo.e.k);
+      out.park.push({ slot: sl, opt: qo.x, why: `Suggestion: ${qn(qo.e)} — you're on step ${ptr[qo.e.k] || '?'}. You could pick it and park it below New Tasks until the steps before it are done. Not required: the plan still counts this row as it is.` });
     }
     return out;
   }
@@ -1857,6 +1869,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     .sk.on{opacity:1;background:var(--sel);box-shadow:inset 0 0 0 1px rgba(255,255,255,.55)}
     ol{margin:0;padding:0;list-style:none}
     .dothis{background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px;box-shadow:inset 0 0 0 1.5px var(--gold)}
+    .dothis.quests{box-shadow:inset 0 0 0 1.5px var(--blue)}.dothis.quests .dh{color:var(--blue)}.dothis.quests ol{list-style:none;padding:0;margin:0}
     .dothis .dh{font-weight:700;color:var(--gold);margin-bottom:4px}
     .dothis li{padding:5px 0;border-top:.5px solid var(--sep);font-size:13px}.dothis li:first-child{border-top:0}
     .dothis .dn{display:inline-block;min-width:52px;color:var(--l2);font-weight:600}
@@ -2285,30 +2298,71 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     : (x.simShort !== undefined ? x.simShort : x.matShort) && cfg.showMatWarn !== false ? `<span class="cn mat" title="${esc(x.simShort ? x.simNote : x.note || 'Short on materials')}">!</span>`
     : x.colMiss && cfg.showDropDots !== false ? `<span class="cn drop" title="${esc(x.colNote || 'Missing unique drops')}"></span>` : '';
   const questFinishes = x => !!(x && x.qn && x.qm && x.qn >= x.qm);
-  const questText = x => questFinishes(x) ? `Finishes ${x.qName || 'the quest'}${x.qxp ? ` (+${k(x.qxp)} XP reward)` : ''}` : `${x.qName || 'Quest'} — step ${x.qn} of ${x.qm}`;
+  const questText = x => x.qLives && x.qLives.length > 1 ? x.qLives.map(e => questText({ qn: e.n, qm: e.m, qName: e.name, qxp: e.xp })).join(' + ') : questFinishes(x) ? `Finishes ${x.qName || 'the quest'}${x.qxp ? ` (+${k(x.qxp)} XP reward)` : ''}` : `${x.qName || 'Quest'} — step ${x.qn} of ${x.qm}`;
   // a quest step that counts right now: the step you're on (not a later one, not one this plan already does elsewhere)
-  const questMatters = (x, chosen) => {
-    if (!x || !x.qk || x.qFuture) return false;
-    if (chosen && (chosen.questDead || []).includes(x)) return false;
-    const ptr = lastQuestPtr[x.qk];
-    return !ptr || !x.qn || x.qn === ptr || !!x.quest;
+  const questMatters = x => !!(x && x.qLive);
+  // 2.1.1: walk the plan in run order with your real step per quest. An option only counts as a quest step if it's the step
+  // you'll be on when that task runs. Later steps show and count as ordinary tasks.
+  function markQuests(slots, lp, ptr) {
+    if (!lp) return;
+    const run = { ...ptr }, hit = lp.chosen.questHit || new Map(), done = new Set();
+    for (const hs of hit.values()) hs.forEach(e => done.add(e.k + '#' + e.n));
+    lp.chosen.order.forEach(o => {
+      const hs = hit.get(o) || [], mine = new Set(hs.map(e => e.k + '#' + e.n));
+      (slots.find(sl => sl.includes(o)) || [o]).forEach(x => {
+        const live = x === o ? hs : (x.qs || []).filter(e => { const cur = run[e.k] !== undefined ? run[e.k] : (e.future ? null : e.n), id = e.k + '#' + e.n; return !e.off && cur === e.n && (!done.has(id) || mine.has(id)); });
+        const e = live[0] || null;
+        x.qLives = live; x.qLive = e; x.qLate = e ? null : (x.qs || []).find(y => !y.off && (run[y.k] === undefined ? y.future : y.n > run[y.k])) || null; x.quest = !!e; x.qxp = live.reduce((a, y) => a + y.xp, 0); x.qNote = live.map(y => y.note).filter(Boolean).join('\n');
+        x.qk = e ? e.k : null; x.qn = e ? e.n : null; x.qm = e ? e.m : null; x.qName = e ? e.name : null;
+      });
+      hs.forEach(e => { run[e.k] = e.n + 1; });
+    });
+  }
+  // Which step you're on, per quest. The game marks the current step in a task's tooltip; when no task in the queue shows it,
+  // use what was seen last: a "Quest step: X (2/5)" chat line, the Dashboard's Quests tab, or the task that just did a step.
+  let qMem = {}, qCur = [];
+  const qChat = new Set();
+  function readQuestSteps(q) {
+    const before = JSON.stringify(qMem), now = Date.now(), put = (k2, n, x) => { if (!qMem[k2] || qMem[k2].n !== n) qMem[k2] = { n, t: now, ...x }; };
+    document.querySelectorAll('.chat-msg-game').forEach(el => {
+      const m = (el.textContent || '').match(/Quest step:\s*(.+?)\s*\((\d+)\/(\d+)\)/); if (!m || qChat.has(m[0])) return;
+      qChat.add(m[0]); const k2 = m[1].toLowerCase(); if (!qMem[k2] || qMem[k2].n <= Number(m[2])) put(k2, Number(m[2]) + 1);
+    });
+    if (dash.quests) dash.quests.list.forEach(x => { const k2 = x.name.toLowerCase(), e = qMem[k2]; if (x.ready) { if (QBYNAME[k2]) put(k2, QBYNAME[k2].steps.length + 1); } else if (x.of && (!e || now - dash.quests.t < 3000 || (dash.quests.t > e.t && x.done + 1 > e.n))) put(k2, x.done + 1); });
+    const all = [q.current, ...q.slots.flat()].filter(Boolean).flatMap(o => o.quests || []);
+    const cur = ((q.current && q.current.quests) || []).filter(e => !e.future);
+    for (const e of qCur) if (qMem[e.k] && qMem[e.k].n === e.n && !all.some(x => x.k === e.k && !x.future)) put(e.k, e.n + 1, { was: e.n });
+    const on = {}, later = {};
+    all.forEach(e => { const t = e.future ? later : on; t[e.k] = Math.min(t[e.k] || 1e9, e.n); });
+    for (const [k2, n] of Object.entries(on)) put(k2, n);
+    for (const [k2, n] of Object.entries(later)) if (on[k2] === undefined && qMem[k2] && qMem[k2].n >= n) { const w = qMem[k2].was; if (w && w < n) put(k2, w); else delete qMem[k2]; }   // greyed out in the game: you're not there yet
+    qCur = cur;
+    if (JSON.stringify(qMem) !== before) set({ swQStep: qMem });
+  }
+  const questPtrFor = q => {   // the step each quest will be on once the current task is finished
+    const p = Object.fromEntries(Object.entries(qMem).map(([k2, e]) => [k2, e.n]));
+    ((q.current && q.current.quests) || []).forEach(e => { if (!e.future) p[e.k] = e.n + 1; });
+    return p;
   };
   // 1.22.1: Quest focus — do ONE quest at a time. Every task for that quest (any step, every copy of a step) counts
   // cfg.questFocusBoost % more, so they get picked and, being at the same spot, run back to back with no walking in
   // between. A 2nd copy of a step still pays no quest reward (only normal XP); the boost is for the walking it saves.
   // Other quests' tasks lose their quest reward share and their "keep quest" flag, so they don't pull the plan around.
-  function applyQuestFocus(po) {
+  function applyQuestFocus(po, ptr, have) {
     const f = cfg.questFocus;
-    if (!f || !po || !po.qk) return;
-    if (po.qk === f) {
+    if (!f || !po || !po.qs) return;
+    po.qs.forEach(e => { if (e.k !== f) e.off = true; });
+    po.quest = po.qs.some(e => !e.off && !e.future);
+    // 2.1.1: only the step you're on (any copy of it) and steps that follow on from it in this queue; not late steps
+    if (po.qs.some(e => !e.off && (!e.future || questReach(e, ptr, have) === 'now'))) {
       const m = 1 + (cfg.questFocusBoost ?? 30) / 100;
       po.wxp *= m; if (po.wxpFull) po.wxpFull *= m; po.qfocus = true;
       po.colNote = `Quest focus +${cfg.questFocusBoost ?? 30}%` + (po.colNote ? ' · ' + po.colNote : '');
-    } else { po.lump = 0; po.quest = false; po.qOff = true; }
+    }
   }
   function questChoices() {   // quests that have a task in the queue right now (and the focused one, even if not)
     const m = new Map();
-    (lastSlots || []).forEach(sl => sl.forEach(x => { if (x.qk) { const e = m.get(x.qk) || { k: x.qk, name: x.qName || x.qk, n: 0, steps: new Set() }; e.n++; e.steps.add(x.qn); m.set(x.qk, e); } }));
+    (lastSlots || []).forEach(sl => sl.forEach(x => new Set((x.qs || []).map(y => y.k)).forEach(k2 => { const ys = x.qs.filter(y => y.k === k2), e = m.get(k2) || { k: k2, name: ys[0].name, n: 0, steps: new Set() }; e.n++; ys.forEach(y => e.steps.add(y.n)); m.set(k2, e); })));
     if (cfg.questFocus && !m.has(cfg.questFocus)) m.set(cfg.questFocus, { k: cfg.questFocus, name: cfg.questFocusName || cfg.questFocus, n: 0, steps: new Set() });
     return [...m.values()].sort((a, b) => b.n - a.n);
   }
@@ -2329,7 +2383,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const { x, a } = best, c = a.c, pct = ch.score > 0 ? (ch.score - a.score) / ch.score * 100 : 0;
     const vs = `Picked over ${nm(x)}`;
     if (pct < -0.05) {   // the planner keeps lucky / quest picks if the plan stays within cfg.keepFlaggedPct of the best
-      const own = o.lucky ? 'a lucky task' : o.quest && !o.qOff ? 'your current quest step' : null;
+      const own = o.lucky ? 'a lucky task' : questMatters(o) ? 'your current quest step' : null;
       if (own) return { tag: `${o.lucky ? 'lucky' : 'quest'} kept`, text: `${vs}: the other is ${(-pct).toFixed(1)}% better, but this one is ${own} and it's within your ${cfg.keepFlaggedPct}% "keep lucky/quest" setting.` };
       return { tag: '≈ tie', tie: true, text: `${vs}: the other is ${(-pct).toFixed(1)}% better on its own, but taking it changes the rest of the plan and drops a lucky or quest pick elsewhere — about even.` };
     }
@@ -2343,7 +2397,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       if (sz(c.foodOut) > sz(ch.foodOut)) { tag = 'food'; why = `with the other one your food runs out${fo ? ` during ${nm(fo)}` : ''}, and kills after that count much less`; }
       else if (sz(c.short) > sz(ch.short)) { tag = 'mats'; why = 'with the other one a processing task runs short on materials'; }
       else if (sz(c.wasted) > sz(ch.wasted)) { tag = 'scroll'; why = 'with the other one a Bard/Discover task is wasted (scroll)'; }
-      else if (sz(c.questDead) > sz(ch.questDead) || (ch.lump || 0) > (c.lump || 0) + 1) { tag = 'quest'; why = 'it moves your quest forward'; }
+      else if ((ch.lump || 0) > (c.lump || 0) + 1) { tag = 'quest'; why = 'it moves your quest forward'; }
       else if (x.low) { tag = 'skip'; why = x.note || 'the other option isn\'t worth doing'; }
       else if (c.walk - ch.walk > 45) { tag = 'walk'; why = `about ${dur(c.walk - ch.walk)} less walking over the queue`; }
       else if ((o.tierF || 1) > (x.tierF || 1) + 1e-6) { tag = 'tier'; why = 'it\'s closer to your best tier'; }
@@ -2368,6 +2422,27 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const shortName = l => l.replace(/^(\[[^\]]*\]\s*)+/, '').replace(/^[A-Za-z]+\s+(?=[\d,]+\s)/, '').replace(/\b(Feeble|Dire|Savage|Fell|Ancient|Chaos)\s+/, (m0, t) => ({ Feeble: 'F.', Dire: 'D.', Savage: 'S.', Fell: 'Fe.', Ancient: 'A.', Chaos: 'C.' })[t] + ' ').replace(/\s+/g, ' ');
   const tierOf = l => (l.match(/\[T(\d+)\]/) || [])[1];
   const mmss = s2 => s2 < 1 ? '0:00' : `${Math.floor(s2 / 60)}:${String(Math.round(s2 % 60)).padStart(2, '0')}`;
+  // 2.1.1: each quest you're on: the step, and which task does it (then the next one in a row, if that's in the queue too)
+  function questCard(chosen, live) {
+    const cur = (lastQueue && lastQueue.current && lastQueue.current.quests) || [], ks = new Map();
+    cur.concat((lastSlots || []).flat().flatMap(x => x.qs || [])).forEach(e => ks.set(e.k, { name: e.name, m: e.m }));
+    if (dash.quests) dash.quests.list.forEach(x => { const k2 = x.name.toLowerCase(); if (!x.ready && qMem[k2] && !ks.has(k2)) ks.set(k2, { name: x.name, m: x.of }); });
+    const where = st => { if (!st) return ''; const t = st.slice(2); return st[0] === 'K' ? 'Kill ' + mobPretty(t) : st[0] === 'R' ? 'Raid' : t; };
+    const rows = [], off = []; let unknown = 0;
+    for (const [k2, i] of ks) {
+      if (cfg.questFocus && cfg.questFocus !== k2) continue;
+      const on = qMem[k2] && qMem[k2].n; if (!on) { unknown++; continue; } if (on > i.m) continue;
+      const qq = QBYNAME[k2], at = [];
+      if (cur.some(e => e.k === k2 && !e.future)) at.push(`step ${on}: doing it now`);
+      chosen.order.forEach((o, j) => (o.qLives || []).forEach(e => { if (e.k === k2) at.push(`step ${e.n}: Task ${live[j] ? live[j].pos : o.slotNo}${e.n === e.m ? ' (finishes it)' : ''}`); }));
+      let line = at.join(' → ');
+      if (!at.length) { const x = (lastSlots || []).flat().find(y => (y.qLives || []).some(e => e.k === k2)); if (x) line = `Task ${x.slotNo} has it (${optName(x)}), but the pick there is worth more`; }
+      const h = `<li><b>${esc(i.name)}</b> · on step ${on} of ${i.m}${qq && qq.steps[on - 1] ? `: ${esc(where(qq.steps[on - 1]))}` : ''}<div class="m" style="color:${line ? 'var(--blue)' : 'var(--l3)'}">${esc(line || 'not in your queue yet')}</div></li>`;
+      (line ? rows : off).push(h);
+    }
+    if (!rows.length && !off.length && !unknown) return '';
+    return `<div class="dothis quests"><div class="dh">Your quests</div><ol>${rows.join('')}${rows.length > 2 ? '' : off.slice(0, 3).join('')}</ol>${unknown ? `<div class="dm">${unknown} more: step not seen yet, so nothing is suggested. Open the Dashboard's Quests tab once to fill it in.</div>` : ''}</div>`;
+  }
   function planHtml() {
     const fs = cfg.focusSet || [];
     const bfT = bankFoodTotal();
@@ -2412,12 +2487,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       chosen.order.forEach((o, i) => {
         const L = live[i]; if (!L || L.done) return;
         const bits = [];
-        if (!L.o.selected) bits.push(`switch to <b>${esc(optName(o))}</b>${o.lucky ? ' (lucky)' : ''}`);
+        if (!L.o.selected) bits.push(`switch to <b>${esc(optName(o))}</b>${o.lucky ? ' (lucky)' : ''}${questMatters(o) ? ` <span class="qln" style="display:inline">quest step ${o.qn}/${o.qm}</span>` : ''}`);
         if (L.pos !== i + 1) bits.push(`move it to spot <b>${i + 1}</b>`);
         if (bits.length) lines.push(`<li><span class="dn">Task ${L.pos}</span> ${bits.join(', then ')}</li>`);
       });
       if (lines.length) html += `<div class="dothis"><div class="dh">Do this</div><ol>${lines.join('')}</ol><div class="dm">Tap a task in the game to open its list — the Coach's pick is marked there.</div></div>`;
     }
+    if (MOBILE) html += questCard(chosen, live);
     html += '<ol class="cp">';
     let prev = start;
     chosen.order.forEach((o, i) => {
@@ -2426,17 +2502,15 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const L = live[i];
       const sel = L ? L.o.selected : o.src.selected, pos = L ? L.pos : o.slotNo, oi = L ? L.o.pos : o.src.pos;
       const done = L ? L.done : false;
-      const dead = (chosen.questDead || []).includes(o), wasted = (chosen.wasted || []).includes(o);
+      const wasted = (chosen.wasted || []).includes(o);
       const act = done ? 'Set' : [pos === i + 1 ? '' : `Move ${pos} → ${i + 1}`, sel ? '' : pickTxt(o, oi)].filter(Boolean).join(' · ');
       const tags = (o.lucky ? (o.autoLucky ? `<span class="tag lucky" title="${esc(`Lucky and ${o.luckyGap ? o.luckyGap + ' tier' + (o.luckyGap > 1 ? 's' : '') + ' under' : 'at'} your best — always picked (within ${cfg.luckyTiers} tiers, ⚙ to change)`)}">Lucky · always</span>` : '<span class="tag lucky">Lucky</span>') : '') +
-        (o.qk || o.quest ? (() => { const on = o.qk ? lastQuestPtr[o.qk] : null; const st = o.qn ? `${o.qn}/${o.qm}` : ''; const onTxt = on && o.qn && on !== o.qn ? ` · on ${on}` : '';
-          const tip = `${o.qName || 'Quest'}: this task is step ${st || '?'}${on ? `, you're on step ${on}` : ''}${dead ? ' — no reward here (step already done earlier in this plan, or earlier steps aren\'t in it)' : ''}${o.qNote ? '\n' + o.qNote : ''}`;
-          return dead ? `<span class="tag qdead" title="${esc(tip)}">Quest${st ? ' ' + st : ''}</span>` : `<span class="tag quest" title="${esc(tip)}">Quest${st ? ' ' + st : ''}${onTxt}</span>`; })() : '') +
+        (questMatters(o) ? `<span class="tag quest" title="${esc(questText(o) + (o.qNote ? '\n' + o.qNote : ''))}">Quest ${o.qn}/${o.qm}</span>` : '') +
         (isLocked(o) ? '<span class="tag fz" title="Your pick — click it again to let the Coach choose">Your pick</span>' : '') +
         (o.paired ? `<span class="tag pair" title="${esc(`One of your Slay pair — counts +${cfg.pairBoost || 0}% (Mobs tab)`)}">Pair</span>` : '') +
         (rerollFor(o.rowSig) ? `<span class="tag rrt ${(rerollShade(o.rowSig) || {}).cls || ''}" title="${esc(`${(rerollShade(o.rowSig) || {}).name || 'Reroll'}. Rerolling this row is worth it: ~${k(rerollVerdict(rerollFor(o.rowSig)).extra)} XP over this queue. Details under Reroll advisor.`)}">Reroll</span>` : '');
       const nt = o.matShort && o.simShort !== undefined ? (o.simShort ? o.simNote : '') : o.simShort ? o.simNote : o.note;
-      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', dead ? `No quest reward: ${o.qFuture ? 'earlier steps aren\'t done first' : 'another task already does this step'}` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : 'Bard scroll already waiting — Discover first or reroll') : ''].filter(Boolean);
+      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : 'Bard scroll already waiting — Discover first or reroll') : ''].filter(Boolean);
       // the slot's options side by side: walk to the nearest bank and value per hour, so the choice is easy
       const slot = (lastSlots && lastSlots.find(sl => sl.includes(o))) || [o];
       const cells = slot.map(x => {
@@ -2448,7 +2522,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         return `<button class="oc${on ? ' on' : ''}${x.low ? ' lo' : ''}${x.lucky ? ' lk' : ''}${questMatters(x, chosen) ? ' qs' : ''}" ${attrs} title="${esc(tip)}">${on && isLocked(x) ? '<span class="pin"></span>' : ''}<span class="on1">${cornerMark(x)}${icon(sk2)}${tr !== undefined ? `<i>T${tr}</i>` : ''}<em>${esc(shortName(x.label))}</em>${x.scrollStop ? '<span title="Treasure-scroll stop">📜</span>' : ''}</span><span class="on2"><span class="${nb ? 'nb' : ''}">${nb ? 'no bank' : 'bank ' + mmss(bankS)}</span>${dl !== null ? `<span class="dl${dl > 15 ? ' up' : Math.abs(dl) < 15 ? ' eq' : ''}">${deltaTxt(dl)}</span>` : `<span>${kc(pickRate(x, prevNode, travel))}/h</span>`}</span></button>`;
       }).join('');
       html += `<li class="st ${done ? 'ok' : 'do'}"><div class="r1"><b>${i + 1}</b><span class="a ${done ? 'ok' : ''}">${esc(act)}</span>${tags}<span class="w" title="Walk here from the previous stop">${w < 1 ? 'same spot' : 'walk ' + mmss(w)}</span></div>
-        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
+        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.qLate ? `<div class="m qlate">Picked for XP only: its quest step (${esc(o.qLate.name)} ${o.qLate.n}/${o.qLate.m}) comes later</div>` : ''}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
     });
     html += '</ol>' + parkHtml() + '<div class="key"><span><i style="box-shadow:inset 0 0 0 1.5px var(--gold)"></i>Lucky</span><span><i style="box-shadow:inset 0 0 0 1.5px var(--blue)"></i>Quest step</span><span><i style="background:var(--sel)"></i>Plan pick</span><span><b class="cn mat" style="position:static">!</b>Low materials</span><span><b class="cn drop" style="position:static"></b>Missing drops</span><span><b style="color:#ff8a80">−280</b>&nbsp;whole plan loses 280/h if you pick it</span><span><b class="rrh s1" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s2" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s3" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b>Reroll (darker = bigger gain)</span></div>';
     if (top !== chosen) html += `<div class="alt">Without the extra lucky/quest picks: ${k(top.xph)}/hr (keeping them costs ~${k(top.xph - chosen.xph)}/hr).</div>`;
@@ -3408,7 +3482,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function inferQuests(q) {
     // a quest showing in your task tooltips is in progress, so every quest before it in its chain is done
     activeQuests = new Set();
-    [q.current, ...q.slots.flat()].forEach(o => { if (o && o.questName) activeQuests.add(o.questName.toLowerCase()); });
+    [q.current, ...q.slots.flat()].forEach(o => { if (o) (o.quests || []).forEach(e => activeQuests.add(e.k)); });
     let ch = false;
     for (const n of activeQuests) {
       let qq = QBYNAME[n];
@@ -3473,7 +3547,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const ql = questLists();
     html += '<div class="sec">Quests</div>';
     const steps = [];
-    if (lastQueue) lastQueue.slots.forEach((sl, i) => sl.forEach(o => { if (o.quest) steps.push(`Slot ${i + 1}: <b>${esc(o.name)}</b> — ${esc(o.quest)}`); }));
+    if (lastQueue) (lastSlots || []).forEach(sl => sl.forEach(x => { if (questMatters(x)) steps.push(`Slot ${x.slotNo}: <b>${esc(x.label)}</b> — ${esc(questText(x))}`); }));
     if (steps.length) html += `<div class="status todo" style="font-weight:500">Quest step in your queue: ${steps.join('<br>')}</div>`;
     if (ql.active.length) html += `<div class="m" style="margin-bottom:4px">In progress: ${ql.active.map(q => esc(q.name)).join(', ')}</div>`;
     if (!lastSkills || !Object.keys(lastSkills).length) return html + '<div class="msg">Waiting for your skill levels…</div>';
@@ -3621,7 +3695,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           const x = all.find(y => y.label === nm || optName(y) === nm.replace(/^(\[[^\]]*\]\s*)+/, '').trim());
           if (!x) return;
           const isPick = x === pick, dq = isPick ? null : planDelta(x);
-          const lbl = isPick ? `★ Coach pick${x.lucky ? ' · lucky' : ''}` : (dq === null ? '' : deltaTxt(dq) === 'same' ? '≈ same as pick' : deltaTxt(dq) + ' vs pick');
+          const lbl = isPick ? `★ Coach pick${x.lucky ? ' · lucky' : ''}${questMatters(x) ? ` · quest ${x.qn}/${x.qm}` : x.qLate ? ' · for XP, quest step is later' : ''}` : (dq === null ? '' : deltaTxt(dq) === 'same' ? '≈ same as pick' : deltaTxt(dq) + ' vs pick');
           if (!lbl) return;
           sh += `<div class="shk${isPick ? ' on' : ''}" style="left:${Math.round(b.left)}px;top:${Math.round(b.top)}px;width:${Math.round(b.width)}px;height:${Math.round(b.height)}px"><span>${esc(lbl)}</span></div>`;
         });
@@ -3659,9 +3733,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const m = liveS[i]; if (!m || !m.o.rowEl) return;
         const r = m.o.rowEl.getBoundingClientRect(); if (r.width < 6 || r.height < 6) return;
         const act = m.done ? '✓' : [m.pos === i + 1 ? '' : `↕${m.pos}→${i + 1}`, m.o.selected ? '' : `☝${POS[m.o.pos] || ''}`].filter(Boolean).join(' ');
-        const dead = (chosen.questDead || []).includes(o), wasted = (chosen.wasted || []).includes(o);
-        const q = o.qk ? ` <span style="color:${dead ? '#c99' : '#8fd0ff'}">Q${o.qn}/${o.qm}${dead ? '✗' : ''}</span>` : '';
-        const warn = o.note || dead || wasted ? ' <span style="color:#ffb15c">⚠</span>' : '';
+        const wasted = (chosen.wasted || []).includes(o);
+        const q = o.qk ? ` <span style="color:#8fd0ff">Q${o.qn}/${o.qm}</span>` : '';
+        const warn = o.note || wasted ? ' <span style="color:#ffb15c">⚠</span>' : '';
         const lock = isLocked(o) ? ' 🔒' : '';
         // big step-number circle left of the queue: green = this row is set right, yellow = move it here / pick another option
         const pkSug = cfg.parking !== false && lastPark.park.find(u => u.slot.includes(o));   // 1.20: park = suggestion only
@@ -3679,7 +3753,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           boxes = '<div class="qp">' + rects.map(({ x }) => {
             const pk = x === o, sk3 = x.skill === 'kill' ? 'slay' : x.skill, tr = tierOf(x.label), qm = questMatters(x, chosen);
             const dq = pk ? null : planDelta(x);
-            const tip = `${x.label} @ ${x.node.name}${dq !== null ? `\nWhole plan if you pick this: ${deltaTxt(dq) === 'same' ? 'about the same' : deltaTxt(dq) + ' XP/hr'}` : ''}\n~${k(pickRate(x, from, travel))}/h with walking${x.lucky ? (x.autoLucky ? '\n★ Lucky — always picked (within ' + cfg.luckyTiers + ' tiers of your best)' : '\n★ Lucky') : ''}${x.paired ? '\n◎ Slay pair' : ''}${x.qk ? `\n${questText(x)}${qm ? '' : ' (not the step you\'re on)'}` : ''}${x.colMiss ? '\n◆ ' + x.colNote : ''}${x.note ? '\n⚠ ' + x.note : ''}\n${pk ? (isLocked(x) ? 'Your pick — tap again to let the Coach choose' : 'The Coach\'s pick — tap to keep it') : 'Tap to make this the pick'}`;
+            const tip = `${x.label} @ ${x.node.name}${dq !== null ? `\nWhole plan if you pick this: ${deltaTxt(dq) === 'same' ? 'about the same' : deltaTxt(dq) + ' XP/hr'}` : ''}\n~${k(pickRate(x, from, travel))}/h with walking${x.lucky ? (x.autoLucky ? '\n★ Lucky — always picked (within ' + cfg.luckyTiers + ' tiers of your best)' : '\n★ Lucky') : ''}${x.paired ? '\n◎ Slay pair' : ''}${x.qk ? `\n${questText(x)}` : ''}${x.colMiss ? '\n◆ ' + x.colNote : ''}${x.note ? '\n⚠ ' + x.note : ''}\n${pk ? (isLocked(x) ? 'Your pick — tap again to let the Coach choose' : 'The Coach\'s pick — tap to keep it') : 'Tap to make this the pick'}`;
             return `<button class="qb${pk ? ' pk' : ''}${x.lucky ? ' lk' : ''}${qm ? ' qs' : ''}${x.low ? ' lo' : ''}${x.paired ? ' pr' : ''}" data-qrow="${esc(o.rowSig)}" data-qopt="${esc(optKey(x.src))}" title="${esc(tip)}">${cornerMark(x)}${icon(sk3)}${tr !== undefined ? `<span class="tr">${tr}</span>` : ''}${pk && isLocked(x) ? '<span class="pin"></span>' : ''}</button>`;
           }).join('') + '</div>';
         }
@@ -4003,6 +4077,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     try { readBank(); readEquipped(); } catch (e) { /* ignore */ }
     try { noteOwned(); tickFromOwned(); } catch (e) { /* ignore */ }
     try { readDashboard(); } catch (e) { /* ignore */ }
+    try { readQuestSteps(q); } catch (e) { console.warn('SWC quests', e); }
     try { trackFood(q, warmTicks > 0 && sess.lastGap > 90); } catch (e) { /* ignore */ }
     try { checkUnlocks(skills); } catch (e) { /* ignore */ }
     try {
@@ -4052,7 +4127,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const hasScroll = scrollCount > 0;
     const lvSig = Object.fromEntries(Object.entries(skills).map(([s, v]) => [s, v.lvl]));
     const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => m.kills >= 10).map(([n, m]) => [n, Math.round(m.secs / m.kills)]));
-    const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quest || '') + (o.questStep ? o.questStep.n + (o.questStep.future ? 'f' : '') : '') + (o.col ? o.col.have : '')).join('')).sort(), start.name, q.current && q.current.questStep ? q.current.questName + q.current.questStep.n : '', lvSig, mobSig,
+    const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quests || []).map(e => e.k + e.n + (e.future ? 'f' : '')).join(',') + (o.col ? o.col.have : '')).join('')).sort(), start.name, JSON.stringify(questPtrFor(q)), lvSig, mobSig,
       cfg.questFocus || '', cfg.questFocusBoost,
       cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
       (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
@@ -4074,14 +4149,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         for (const [v, s2] of Object.entries(smp)) gameF[v] = { t: med(s2.t), x: med(s2.x) };
       }
       const allSlots = q.slots.map((opts, i) => opts.map(o => { const po = toPlanOption(o, skills, travel); if (po) { po.slotNo = i + 1; po.parked = !!o.parked; } return po; }).filter(Boolean)).filter(s => s.length);
-      allSlots.forEach(sl => sl.forEach(applyQuestFocus));   // 1.22.1
+      const questPtr = questPtrFor(q), haveSteps = new Set();
+      allSlots.forEach(sl => { if (!sl[0].parked) sl.forEach(x => (x.qs || []).forEach(e => haveSteps.add(e.k + '#' + e.n))); });
+      allSlots.forEach(sl => sl.forEach(x => applyQuestFocus(x, questPtr, haveSteps)));   // 1.22.1
       const live = new Set(q.slots.map(s => s[0].rowSig));
       if (cfg.locks) for (const k2 of Object.keys(cfg.locks)) if (!live.has(k2) && !(q.current && q.current.rowSig === k2)) delete cfg.locks[k2];   // slot is gone: forget its lock
-      const questPtr = {};
-      q.slots.flat().forEach(o => { if (o.questStep && !o.questStep.future && o.questName) { const kq = o.questName.toLowerCase(); questPtr[kq] = Math.min(questPtr[kq] || 1e9, o.questStep.n); } });
-      if (dash.quests) dash.quests.list.forEach(x => { const kq = x.name.toLowerCase(); if (questPtr[kq] === undefined) questPtr[kq] = x.done + 1; });   // Dashboard: steps done so far
-      if (q.current && q.current.questStep && !q.current.questStep.future && q.current.questName) questPtr[q.current.questName.toLowerCase()] = q.current.questStep.n + 1;
-      lastQuestPtr = { ...questPtr };
       // 1.18: parking. A row whose quest step can't be reached in this queue (e.g. you're on step 1 and it's step 5)
       // should go below the New Tasks bar; a parked row whose step is now reachable should come back up.
       const park = parkPlan(allSlots, questPtr, q.current);
@@ -4100,13 +4172,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       lastSlots = slots;
       lastPlan = r ? { ...r, travel, start, vigor, pcfg } : null;
       markSim(slots, lastPlan);
+      markQuests(slots, lastPlan, questPtr);
       lastLive = assign(lastPlan, q);
       if (lastPlan) {
         runRerollAdvisor(slots, start, travel, lastPlan);
         runRerollEV(slots, planSlots, start, travel, lastPlan, pcfg);
         slots.forEach(s => s.forEach(o => {
           if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`, 'lucky');
-          if (o.quest) alertOnce('quest|' + o.label + '|' + o.src.quest, 'Quest step ready', `${o.src.quest}: ${o.label}`);
+          if (o.quest) alertOnce('quest|' + o.label + '|' + o.qk + o.qn, 'Quest step ready', `${questText(o)}: ${o.label}`);
         }));
         const newRows = JSON.parse(sig)[0];
         const gotNewSlot = prevRows && newRows.some(x => !prevRows.includes(x));
@@ -4152,6 +4225,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     colRolls = (await store.load('swColRolls')) || {};
     colSrc = (await store.load('swColSrc')) || {};
     questsDone = (await store.load('swQuests')) || {};
+    qMem = (await store.load('swQStep')) || {};
     food = (await store.load('swFood')) || food; food.all = food.all || {}; food.byMob = food.byMob || {};
     bank = (await store.load('swBank')) || bank;
     dash = { ...dash, ...((await store.load('swDash')) || {}) };

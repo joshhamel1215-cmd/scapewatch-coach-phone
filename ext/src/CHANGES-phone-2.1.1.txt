@@ -1,0 +1,8 @@
+PHONE COACH 2.1.1 (2026-12-25): quest steps in order. Phone build only (coach.js); the computers' ext/ build isn't changed.
+- Reads every quest and every step in a task's tooltip. Before, only the first quest's name and first current step were read, so two
+  quests on one task got mixed up.
+- Suggests the step you're on, then the step after it if a later task has it, and so on. Never a later step out of turn.
+- Remembers your step per quest (swQStep) from tooltips, "Quest step: X (2/5)" chat lines, and the Dashboard's Quests tab.
+- "Your quests" card on the Plan tab; the pick-one list says "quest 3/5" or "for XP, quest step is later".
+- Quest focus boosts only the current step and steps that follow on. Parking hints only for the next step in line.
+- Tests: node ext/src/tests/quests.js coach.js
