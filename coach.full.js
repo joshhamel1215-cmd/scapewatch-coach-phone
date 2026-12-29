@@ -60,7 +60,7 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '2.1.1-phone' }),
+      getManifest: () => ({ version: '2.5.1-phone' }),
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         if (msg && msg.type === 'swc-cloud') { swcCloud(msg).then(r => cb && cb(r)); return; }
@@ -233,6 +233,22 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const makes = new Set(), cooks = order.some(v => flat[v].foodOut > 0);
       for (const v of order) { const o = flat[v]; if (o.matOut && o.matOut.id) makes.add(o.matOut.id); }
       const bards = order.some(v => flat[v].skill === 'bard');
+      // 2.1.2: scrolls by tier. Bard is worth as much as the share of its scrolls you still have room for; Discover as much
+      // as the share of its steps you have scrolls for. Walked in run order, so doing one makes room or work for the other.
+      const S = cfg.scr ? { held: Object.assign({}, cfg.scr.held), left: Object.assign({}, cfg.scr.left) } : null;
+      const useScr = (skill, tier, n) => {
+        const top = Math.min(10, tier + 1); if (!(n > 0)) return 1;
+        if (skill === 'bard') {
+          const each = n / (top + 1); let ok = 0;
+          for (let t = 0; t <= top; t++) { const a = Math.max(0, Math.min(each, cfg.scr.cap - (S.held[t] || 0))); S.held[t] = (S.held[t] || 0) + a; S.left[t] = (S.left[t] || 0) + a * Math.ceil((t + 1) / 2); ok += a; }
+          return ok / n;
+        }
+        let av = 0; for (let t = 0; t <= top; t++) av += S.left[t] || 0;
+        const use = Math.min(av, n), f = av > 0 ? use / av : 0;
+        for (let t = 0; t <= top; t++) if (S.left[t]) { S.left[t] *= 1 - f; S.held[t] *= 1 - f; }
+        return use / n;
+      };
+      if (S && cfg.scr.cur) useScr(cfg.scr.cur.skill, cfg.scr.cur.scT, cfg.scr.cur.scN);
       for (const v of order) {
         const o = flat[v];
         let mf = 1, sim = false;
@@ -250,7 +266,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           foodLow = Math.min(foodLow, food);
         }
         const xpU = sim ? o.xpFull * mf : o.xp, wxU = sim ? o.wxpFull * mf : null;
-        if (o.skill === 'bard') { if (held > 0) bad.add(v); held++; }
+        let sf = 1;
+        if (S && (o.skill === 'bard' || (o.skill === 'discover' && cfg.discoverNeedsScroll))) { sf = useScr(o.skill, o.scT || 0, o.scN || 0); if (sf < 0.15) bad.add(v); if (sf < 0.6) shortFix++; }
+        else if (S && o.skill === 'discover') useScr('discover', o.scT || 0, o.scN || 0);
+        else if (o.skill === 'bard') { if (held > 0) bad.add(v); held++; }
         else if (o.skill === 'discover') { if (held <= 0 && cfg.discoverNeedsScroll) { bad.add(v); if (bards) shortFix++; } held = Math.max(0, held - 1); }
         // 2.1.1: a task can hold several quests and several steps of one quest. Per quest it pays at most one step, and only
         // the step you're on at that moment of the run.
@@ -266,13 +285,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         }
         work += o.secs + o.bankSecs; xp += xpU; sl += o.slayXp;
         // running out of food mid-fight: count only a quarter of that kill task (you'd have to stop and restock)
-        if (!bad.has(v)) wx += (wxU !== null ? wxU : valOf(o)) * (foodOut.has(v) ? 0.25 : 1);
+        if (!bad.has(v)) wx += (wxU !== null ? wxU : valOf(o)) * sf * (foodOut.has(v) ? 0.25 : 1);
         if (!o.low && (o.lucky || qOk)) fl++;   // 1.22.1: quests outside Quest focus don't count as kept picks
       }
       let qFix = 0;   // a step that would pay if its task ran later in this order
       for (const v of order) if (flat[v].qs) for (const e of flat[v].qs) if (!e.off && ptr[e.k] === e.n && !(qHit.get(v) || []).some(h => h.k === e.k)) qFix++;
-      const tot = work + cost;
-      return { order, cost, bad, qDead, qHit, qFix, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 + lump, xph: (xp + sl) / tot * 3600 };
+      const tot = work + cost; let late = 0; if (S) order.forEach((v, i) => { if (bad.has(v)) late += 0.01 * (order.length - 1 - i) / order.length; });
+      return { order, cost, bad, qDead, qHit, qFix, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 * (1 - Math.min(0.05, late)) + lump, xph: (xp + sl) / tot * 3600 };
     };
     const evaluate = pk => {
       const idx = pk.map((k, i) => optIds[i][k]);
@@ -378,7 +397,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
     useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true,
-    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLucky: false, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
+    phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLuck: true, phoneDrop: true, phoneExt: true, hideOnApps: true, hidePanelOnApps: true, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
   let cfg = { ...DEFAULTS };
   let DATA = null;
   let lastSlots = null, activeQuests = new Set();
@@ -575,8 +594,27 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (lastQueueSig === '') { try { tick(); } catch (e) { /* ignore */ } }
     if (force || ['log', 'tips'].includes(cfg.tab)) render();
   }
+  // 2.5.1: phones often won't paste into a password box, so the key box is a plain one with dots, plus Paste buttons.
+  const keyIn = t => { const c = String(t || '').replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, ''); return (c.match(/(?:github_pat_|ghp_)[A-Za-z0-9_]{20,}/) || [c])[0]; };
+  async function pasteInto(id) {
+    const what = id === 'clTok' ? 'key' : 'repo name'; let t = '';
+    try { t = await navigator.clipboard.readText(); } catch (e) { /* not allowed, or an older browser: ask below */ }
+    if (!String(t || '').trim()) t = window.prompt(`Paste the ${what} here:`) || '';   // the browser's own box, where pasting always works
+    if (!t.trim()) { flash('Nothing pasted.'); return; }
+    if (id === 'clTok') {
+      const key = keyIn(t);
+      if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(key)) { flash("What you copied isn't a GitHub key (it starts with github_pat_). Copy the key and tap Paste again."); return; }
+      cst.form.token = key;
+    } else {
+      const m = t.trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, '');
+      if (!REPO_RE.test(m)) { flash("What you copied isn't a repo name like yourname/reponame."); return; }
+      cst.form.repo = m;
+    }
+    const el = $(id); if (el) el.value = id === 'clTok' ? cst.form.token : cst.form.repo;
+    flash(id === 'clTok' ? `Key pasted (${cst.form.token.length} characters). Now tap Connect.` : 'Repo pasted.');
+  }
   async function cloudConnect() {
-    const f = cst.form, repo = String(f.repo ?? cloud.repo).trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), token = String(f.token || cloud.token || '').trim();
+    const f = cst.form, repo = String(f.repo ?? cloud.repo).trim().replace(/^https?:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, ''), token = keyIn(f.token || cloud.token || '');
     if (!REPO_RE.test(repo)) { flash('Type the repo as yourname/reponame.'); return; }
     if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(token)) { flash("That doesn't look like a GitHub key (it starts with github_pat_)."); return; }
     flash('Checking with GitHub…');
@@ -591,14 +629,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   const ago = t => (!t ? 'never' : Date.now() - t < 90e3 ? 'just now' : dur((Date.now() - t) / 1000) + ' ago');
   function cloudHtml() {
-    const inp = (id, ph, v, type) => `<input class="cin" id="${id}" type="${type || 'text'}" autocomplete="off" spellcheck="false" placeholder="${ph}" value="${esc(v)}">`;
+    const inp = (id, ph, v, type) => `<input class="cin" id="${id}" type="${type || 'text'}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${ph}" value="${esc(v)}">`;
     const err = cst.err ? `<div class="status todo" style="font-weight:500">${esc(cst.err)}</div>` : '';
     if (!cloudOn()) return `<div class="sec">Share between your devices</div>
       <div class="m">Each device saves what it learns to a private GitHub repo of yours and reads what the others saved. Do this once per device, starting with the computer that has your best settings.</div>${err}
       <div class="m" style="margin-top:8px"><b>1.</b> <a class="lnk" target="_blank" rel="noopener noreferrer" href="https://github.com/new?name=scapewatch-coach-data&visibility=private">Make the repo</a> and set it to Private (first device only).</div>
       <div class="m"><b>2.</b> <a class="lnk" target="_blank" rel="noopener noreferrer" href="https://github.com/settings/personal-access-tokens/new?name=Scapewatch%20Coach&contents=write">Make a key</a>. Choose "Only select repositories", pick that repo, and give it Contents: Read and write.</div>
       <div class="m"><b>3.</b> Paste both here.</div>
-      ${inp('clRepo', 'yourname/scapewatch-coach-data', cst.form.repo ?? '')}${inp('clTok', 'key (github_pat_…)', cst.form.token ?? '', 'password')}${inp('clName', MOBILE ? 'Phone' : 'name for this device, e.g. Home PC', cst.form.name ?? '')}
+      <div class="cprow">${inp('clRepo', 'yourname/scapewatch-coach-data', cst.form.repo ?? '')}<button class="btn" data-paste="clRepo">Paste</button></div><div class="cprow">${inp('clTok', 'key (github_pat_…)', cst.form.token ?? '')}<button class="btn" data-paste="clTok">Paste</button></div>${inp('clName', MOBILE ? 'Phone' : 'name for this device, e.g. Home PC', cst.form.name ?? '')}
       <div style="margin-top:6px"><button class="btn" id="clGo">Connect</button></div>`;
     const devs = Object.entries(cloud.devs).sort((a, b) => b[1].t - a[1].t);
     return `<div class="sec">Share between your devices</div>${err}
@@ -607,6 +645,24 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       ${devs.length ? '' : '<div class="m">No other device yet. Connect the next one with the same repo and a key.</div>'}
       <div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="clNow">Sync now</button><button class="btn" id="clOff">Disconnect this device</button></div>
       <div class="m" style="margin-top:4px">Repo: ${esc(cloud.repo)}. The key is stored only in this browser${MOBILE ? ", in the game page's storage" : ''}.</div>`;
+  }
+
+  // ---------- 2.2: automatic updates (the background page does the work, this only shows it) ----------
+  let up = null, upNew = '';
+  const PHONE = /-phone$/.test(chrome.runtime.getManifest().version);
+  function askUpdates(check) { if (PHONE) return; try { chrome.runtime.sendMessage({ type: 'swc-upstate', check }, r => { void (chrome.runtime && chrome.runtime.lastError); up = r || null; if (check) flash(upNew ? 'Version ' + upNew + ' is ready. Refresh the game (F5) to use it.' : 'You have the newest version.'); if (cfg.tab === 'log') render(true); }); } catch (e) { /* ignore */ } }
+  function askUpdates2() { if (PHONE) return; try { chrome.runtime.sendMessage({ type: 'swc-upstate', check: 1 }, r => { void (chrome.runtime && chrome.runtime.lastError); up = r || up; }); } catch (e) { /* ignore */ } }
+  function updatesHtml() {
+    const v = chrome.runtime.getManifest().version, f = (up && up.feed) || {};
+    if (PHONE) return `<div class="sec">Updates</div><div class="m">Version ${esc(v.replace('-phone', ''))}. The bookmark always loads the newest phone version.</div>`;
+    if (!up) return `<div class="sec">Updates</div><div class="m">Version ${esc(v)}.</div>`;
+    let h = `<div class="sec">Updates</div><div class="m">Version ${esc(v)}. ${up.on ? 'New versions install themselves when you refresh the game.' : ''}</div>`;
+    if (!up.on) h += '<div class="status todo" style="font-weight:500">Automatic updates are off. Open chrome://extensions, press Details on Scapewatch Coach, turn on "Allow User Scripts", then refresh the game.</div>';
+    if (upNew) h += `<div class="m"><b>Version ${esc(upNew)} is ready.</b> Refresh the game (F5) to use it.</div>`;
+    if (f.install) h += '<div class="m">The next version needs one more manual install.</div>';
+    if (up.bad) h += `<div class="m">Version ${esc(up.bad)} didn't start here, so the last working one is running.</div>`;
+    if (f.err) h += `<div class="m">Last check didn't work: ${esc(f.err)}. It tries again by itself.</div>`;
+    return h + (up.on ? '<button class="btn" id="upNow" style="margin-top:4px">Check now</button>' : '');
   }
 
   // ---------- 2.1: items you've ever owned (read from the bank and worn gear) ----------
@@ -638,7 +694,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   // this computer's own counts = everything minus what was merged in from other computers
   function ownCounts() {
     const mobs = cloneJ(mobStats), fd = cloneJ(food);
-    const rt = cloneJ({ endBank: (track.route || {}).endBank || {}, procBank: (track.route || {}).procBank || {} });
+    const rt = cloneJ({ endBank: (track.route || {}).endBank || {}, procBank: (track.route || {}).procBank || {}, sc: (track.route || {}).sc || {} });
     for (const p of Object.values(peers)) { addTree(mobs, p.mobs, -1); addTree(fd, p.food, -1); addTree(rt, p.route, -1); }
     for (const [k2, m] of Object.entries(mobs)) if (!m || !m.kills) delete mobs[k2];
     return { mobs, food: fd, route: rt };
@@ -703,7 +759,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     let score = 0;
     const add = o => { if (!o || typeof o !== 'object') return; for (const [k2, v] of Object.entries(o)) if (typeof v === 'number' && !/speed|tier|level|req|value|price|weight/i.test(k2)) score += v; };
     add(it.stats); add(it.bonuses); add(eq && eq.stats); add(eq && eq.bonuses);
-    return { slot, tier: Number.isFinite(tier) ? tier : 0, score, style: it.attackStyle || (eq && eq.attackStyle) || null };
+    // 2.5: real attack and strength per style, so gear is compared for the style you fight with
+    const S = { ...(eq && eq.stats), ...(eq && eq.bonuses), ...it.stats, ...it.bonuses, ...it }, n = k2 => (typeof S[k2] === 'number' ? S[k2] : 0);
+    const st = { stab: n('stabAttack'), slash: n('slashAttack'), crush: n('crushAttack'), range: n('rangeAttack'), magic: n('magicAttack'), melee_s: n('meleeStrength'), range_s: n('rangeStrength'), magic_s: n('magicStrength'),
+      def: n('stabDefense') + n('slashDefense') + n('crushDefense') + n('rangeDefense') + n('magicDefense') + 5 * n('dodge') };
+    const lab = (nm.match(/\[(T\d+|Chaos|God)\]/) || [])[1] || 'T' + (Number.isFinite(tier) ? tier : 0);   // what the game calls it (a [T5] necklace has tier 4 inside)
+    return { slot, tier: Number.isFinite(tier) ? tier : 0, lab, score, style: it.attackStyle || (eq && eq.attackStyle) || null, st, speed: n('attackSpeed') || 3, two: !!it.twoHanded,
+      only: it.meleeOnly ? ['stab', 'slash', 'crush'] : Array.isArray(it.allowedStyles) && slot === 'ammo' ? it.allowedStyles : null, sp: it.special ? it.special.id : null, need: it.special && (it.special.requiresStyle || []).length ? it.special.requiresStyle : null, keep: !!(it.vampiricHeal || (it.passives && it.passives.length)) };
   }
   const PAIR = { cook: 'fish', smith: 'mine', craft: 'forage', imbue: 'invoke', brew: 'farm' };
   const GATHER = Object.values(PAIR);
@@ -715,6 +777,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   };
   const outOf = x => { const o = x.output || x.outputs || x.product; if (typeof o === 'string') return o; if (Array.isArray(o)) return o[0] && (o[0].itemId || o[0].id || o[0]); return (o && (o.itemId || o.id)) || x.outputItemId || x.itemId || x.activityId || null; };
   const normAct = t => String(t || '').replace(/^(\[[^\]]*\]\s*)+/, '').trim().toLowerCase();
+  const mobDef = mt => { const d = { stab: mt.stabDefense, slash: mt.slashDefense, crush: mt.crushDefense, range: mt.rangeDefense, magic: mt.magicDefense }; return Object.values(d).every(v => typeof v === 'number') ? d : null; };
   async function loadData() {
     const get = f => fetch('/shared/data/' + f, { credentials: 'same-origin' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
     const [mobs, nodes, items, raidsJ, ...acts] = await Promise.all([get('mobs.json'), get('nodes.json'), get('items.json'), get('raids.json'), ...SKILLS.map(s => get('activities/' + s + '.json'))]);
@@ -748,7 +811,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         const rare = (e.rareDrops || []).map(d => 1 / (d.oneInChance || 1e9)).sort((a, b) => a - b);  // rarest first
         const drops = (e.rareDrops || []).map(d => ({ id: d.itemId, name: itemName[d.itemId] || prettify(d.itemId || '?'), qty: d.quantity || 1, p: 1 / (d.oneInChance || 1e9), one: d.oneInChance,
           key: (e.name || '').toLowerCase() + '|' + d.itemId + '|' + (d.quantity || 1) }));
-        mob[(e.name || '').toLowerCase()] = { name: e.name, life: mt.life || 20, slay: mt.slayXPOnKill || Math.floor((mt.life || 20) / 2), spirit: typeof mt.spiritXPOnKill === 'number' ? mt.spiritXPOnKill : Math.floor((mt.life || 20) / 2), node: nodeName[e.nodeId] || e.name, rare, drops, slayReq: e.slayRequired || 1 };
+        mob[(e.name || '').toLowerCase()] = { name: e.name, life: mt.life || 20, slay: mt.slayXPOnKill || Math.floor((mt.life || 20) / 2), spirit: typeof mt.spiritXPOnKill === 'number' ? mt.spiritXPOnKill : Math.floor((mt.life || 20) / 2), node: nodeName[e.nodeId] || e.name, rare, drops, slayReq: e.slayRequired || 1, def: mobDef(mt) };
       }
       for (const mt of Object.values(types)) if (!mob[mt.name.toLowerCase()]) mob[mt.name.toLowerCase()] = { life: mt.life, slay: mt.slayXPOnKill || 0, node: mt.name, rare: [], drops: [] };
     }
@@ -1110,6 +1173,76 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       markItem(m[4].trim().toLowerCase(), m[3], m[2] ? Number(m[2]) : null, 'from chat');
     }
   }
+  // 2.3: the game's own "New Collection! Received [T2] Silk Thread as a Feeble Treant drop." lines. Only your own first-time
+  // items get one, and they're never replayed after a refresh. Ticks the item off and texts your phone. A monster's shared
+  // and common drops stay out, like everywhere else in the Coach.
+  const seenNew = new Set(), dropSent = new Map();
+  function scanNewItems() {
+    document.querySelectorAll('.chat-message.chat-msg-game').forEach(el => {
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/New Collection! Received/i.test(t) || seenNew.has(t)) return;
+      seenNew.add(t);
+      const m = t.match(/New Collection! Received (?:an? (?=SHINY ))?(.+?) (?:as an? (.+?) (?:drop|milestone)|from (?:an? |the )?(.+?))\.(?: \+[\d,.]+ .*)?$/i); if (!m) return;
+      const item = m[1], src = (m[2] || m[3]).replace(/^(\[[^\]]*\]\s*)+/, ''), mb = m[2] && DATA ? DATA.mob[src.toLowerCase()] : null;
+      let tail = '';
+      if (mb) {
+        const n = normItem(item), d = mb.allDrops.find(x => normItem(x.name) === n);
+        if (d) { markItem(src.toLowerCase(), item, null, 'from chat'); if (!d.unique) return; tail = ` (${mb.drops.filter(x => col[x.key]).length}/${mb.drops.length})`; }
+      }
+      const key = normItem(item) + '|' + src.toLowerCase(), now = Date.now();
+      if (now - (dropSent.get(key) || 0) < 10 * 60e3) return;
+      dropSent.set(key, now);
+      alertOnce('drop|' + key + '|' + now, 'New item', `${item} from ${src}${tail}`, 'drop');
+    });
+  }
+  // 2.3: text for each lucky task as it turns up. A task that drops out of view for a moment isn't new again, and what was
+  // already there is remembered over a refresh.
+  let luckySeen = null;
+  // 2.4: a lucky Slay task is worth stretching with The Extender (some kills don't count toward the task, all XP still does),
+  // so say so once when one gets into the next three rows. Only for the option you picked or the Coach would pick.
+  let extSeen = null;
+  function checkExtender(q) {
+    const told = new Set(); if (!extSeen || !lastSlots || !lastPlan || cfg.combat === false) return told;
+    const now = Date.now(), here = {}, all = {}, at = {}; let ch = false, pos = 0, secs = 0;
+    const e = currentEstimate(q); let timed = !q.current || !!(e && e.secs !== null); if (e && e.secs) secs = e.secs;
+    q.slots.forEach(row => {
+      if (row[0].parked) return;
+      pos++;
+      const sl = lastSlots.find(x => x[0].rowSig === row[0].rowSig) || [], sel = row.find(o => o.selected);
+      const cur = sel && sl.find(x => optKey(x.src) === optKey(sel)), pick = lastPlan.chosen.order.find(x => x.rowSig === row[0].rowSig);
+      const x = [cur, pick].find(y => y && y.lucky && y.skill === 'kill' && !y.low);
+      if (x) { all[x.label] = (all[x.label] || 0) + 1; if (pos <= EXT_ROWS) { here[x.label] = (here[x.label] || 0) + 1; at[x.label] = { x, pos, secs: timed ? secs : null, unset: x !== cur }; } }
+      const run = cur || pick; if (run) secs += run.secs + run.bankSecs; else timed = false;
+    });
+    for (const [k2, n] of Object.entries(here)) {
+      if (extSeen[k2] && n <= extSeen[k2].n) continue;
+      const a = at[k2]; extSeen[k2] = { n, t: now }; ch = true; told.add(k2);
+      alertOnce('ext|' + k2 + '|' + now, 'Lucky Slay coming up: Extender time', `${k2} is #${a.pos} in your queue${a.secs !== null ? `, starts in about ${dur(a.secs)}` : ''}. Put The Extender on before it starts.${a.unset ? ' Pick the lucky option in that row too.' : ''}`, 'ext');
+    }
+    for (const [k2, v] of Object.entries(extSeen)) {
+      if (all[k2] >= v.n) { if (now - v.t > 20e3) ch = true; v.t = now; }
+      else if (now - v.t > 60e3) { if (all[k2]) extSeen[k2] = { n: all[k2], t: now }; else delete extSeen[k2]; ch = true; }
+    }
+    if (ch) set({ swExt: extSeen });
+    return told;
+  }
+  const EXT_ROWS = 3;
+  function checkLucky(slots, told) {
+    if (!luckySeen || !slots) return;
+    const now = Date.now(), cnt = {}, ex = {}; let ch = false;
+    slots.forEach(sl => sl.forEach(o => {
+      if (!o.lucky || (o.skill === 'kill' && cfg.combat === false)) return;
+      if (cfg.luckyMinTier > 0 && !(o.lTier >= cfg.luckyMinTier)) return;
+      cnt[o.label] = (cnt[o.label] || 0) + 1; ex[o.label] = o;
+    }));
+    for (const [k2, n] of Object.entries(cnt)) {
+      const was = luckySeen[k2];
+      if (!was || n > was.n) { const o = ex[k2]; if (!told || !told.has(k2)) phonePush('lucky', 'Lucky task', `${k2} @ ${o.node.name} (row ${o.slotNo})`); luckySeen[k2] = { n, t: now }; ch = true; }
+      else if (n === was.n) { if (now - was.t > 20e3) ch = true; was.t = now; }
+    }
+    for (const [k2, v] of Object.entries(luckySeen)) if (now - v.t > 60e3 && (cnt[k2] || 0) < v.n) { if (cnt[k2]) luckySeen[k2] = { n: cnt[k2], t: now }; else delete luckySeen[k2]; ch = true; }
+    if (ch) set({ swLucky: luckySeen });
+  }
   // 2) the game's Collection log window, whenever you have it open: rows like "Feeble Goblin 13/17 · 76.5% · 275 loot rolls"
   //    with one icon per item. Only trusted when the number of ticked icons matches the game's own count.
   function scanCollectionWindow() {
@@ -1218,7 +1351,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const est = m2 => m2.life * 0.9 + (typeof m2.spirit === 'number' ? m2.spirit : Math.floor((m2.life || 20) / 2));
     const rs = Object.entries(mobStats).filter(([n2, s2]) => s2 && s2.kills >= 10 && s2.combat > 0 && DATA.mob[n2]).map(([n2, s2]) => (s2.combat / s2.kills) / est(DATA.mob[n2])).sort((x, y) => x - y);
     const kf = rs.length ? Math.min(3, Math.max(0.5, rs[rs.length >> 1])) : 1;
-    return { mb, secPerKill: mb.life * cfg.secPerHp, xpPerKill: (mb.life * 0.9 + spirit) * kf, slayPerKill: mb.slay, measured: false, kf };
+    // 2.1.1: same for time: how long your measured monsters really took per HP, on any device
+    const ts = Object.entries(mobStats).filter(([n2, s2]) => s2 && s2.kills >= 10 && s2.secs > 0 && DATA.mob[n2] && DATA.mob[n2].life > 0).map(([n2, s2]) => s2.secs / s2.kills / DATA.mob[n2].life).sort((x, y) => x - y);
+    const sph = ts.length >= 3 ? ts[ts.length >> 1] : cfg.secPerHp;
+    return { mb, secPerKill: mb.life * sph, xpPerKill: (mb.life * 0.9 + spirit) * kf, slayPerKill: mb.slay, measured: false, kf };
   }
   // food in the bank (cooked fish etc.). null = bank not read yet
   function bankFoodTotal() {
@@ -1297,7 +1433,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     // scale the other options of the same skill by how far the model was off — solid numbers from the first tap.
     let gameUsed = null;
     if (!raw && !noGame && cfg.gameNumbers !== false && dash.queue && Date.now() - dash.t < 6 * 3600e3) {
-      const g = dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`], gf = gameF[p.verb];
+      const known = p.verb === 'kill' && Object.values(mobStats).filter(s2 => s2 && s2.kills >= 10 && s2.secs > 0).length >= 3;   // 2.1.2: your own fight times beat the game's estimate, which runs well over what you really need
+      const g = known ? null : dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`], gf = known ? null : gameF[p.verb];
       if (g && g.secs > 0 && secs > 0) { const f = g.secs / secs; secs = g.secs; perUnit *= f; gameUsed = 'game'; }
       else if (gf && gf.t) { secs *= gf.t; perUnit *= gf.t; gameUsed = 'skill'; }
       if (p.verb !== 'kill') {
@@ -1344,7 +1481,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const autoLucky = !!(o.lucky && lRule && !(p.verb === 'kill' && (cfg.combat === false || foodLow)));
     return { label: o.name, gameUsed, autoLucky, luckyGap: lGap, tierGap: tGap, tierF, src: o, rowSig: o.rowSig, node, secs, perUnit, qty: p.qty, xp, slayXp: slay, wxp,
       bankSecs: bk.secs, bankTrips: bk.loads, end: bk.end, via: bk.via, bankWalks: bk.walks, lucky: o.lucky, quest: qs.some(e => !e.future), low, skill, note, colNote, colMiss, matShort, qxp: 0, qNote: '', lump: 0,
-      xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN,
+      xpFull: xpFull === null ? xp : xpFull, wxpFull, matIn, paired, matOut, matHave, foodUse, foodOut, cal: !!cf, exact, tier: tierN, lTier,
+      scT: p.tier || 0, scN: skill === 'bard' ? p.qty * bardRate(p.tier || 0) * (o.lucky ? 2 : 1) : skill === 'discover' ? p.qty * stepRate() : 0,
       gameNote, scrollStop, qs: qs.length ? qs : null, qLive: null, qLives: [], qk: null, qn: null, qm: null, qName: null };   // qLive, qk… are filled by markQuests once there's a plan
   }
 
@@ -1422,11 +1560,51 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return out;
   }
 
+  // 2.1.2: the plan maximises XP per hour over the whole queue, so a short, poor task could beat a long, good one in the
+  // same row whenever the good one looked about average. If another option in the row pays clearly more per hour (walk
+  // there and back included) AND clearly more in total, the poor one is out. Quest steps and lucky tasks are never dropped,
+  // and Bard/Discover, tasks short on materials or fights without enough food never push another option out.
+  function dropPoor(sl, slots, travel, foodNow, keepQ) {
+    sl.forEach(x => { x.poorTo = null; });
+    if (sl.length < 2) return sl;
+    const near = x => { let m = Infinity; for (const s2 of slots) if (s2[0].rowSig !== sl[0].rowSig) for (const y of s2) m = Math.min(m, P.leg(travel, y.node, x)); return Number.isFinite(m) ? 2 * m : 0; };
+    const val = x => x.wxp, rate = x => x.wxp / Math.max(1, x.secs + x.bankSecs + near(x));
+    const strong = sl.filter(y => !y.low && !y.matShort && y.skill !== 'bard' && y.skill !== 'discover' && !(y.foodUse && foodNow !== null && foodNow !== undefined && y.foodUse > foodNow));
+    const out = sl.filter(x => { if (x.lucky || keepQ(x)) return true; const y = strong.find(z => z !== x && rate(z) >= 1.5 * rate(x) && val(z) >= 2 * val(x)); if (y) x.poorTo = y; return !y; });
+    return out.length ? out : sl;
+  }
+
   // Match each plan step to the live queue. Identical slots are interchangeable, so a step prefers the
   // matching row that's already in its target position.
+  // 2.4: Slay tasks at the same spot (or a few steps apart) can run in any order for the same XP, so keep them the way they
+  // already sit in the queue instead of asking for the biggest first. Different steps of one quest keep their order.
+  const NEAR_SECS = 20, NEAR_TOTAL = 30;
+  function settleOrder(plan, rows) {
+    const ord = plan.chosen.order, T = plan.travel, kill = o => o.skill === 'kill';
+    if (!T || !plan.start) return;
+    const used = new Set(), at = new Map();
+    ord.forEach(st => { const r = rows.find(x => x.sig === st.rowSig && !used.has(x)); if (r) { used.add(r); at.set(st, r.pos); } });
+    const walk = o2 => o2.reduce((a, o, i) => a + P.leg(T, i ? P.endOf(o2[i - 1]) : plan.start, o), 0);
+    const tidy = (a, b, extra) => {   // steps a..b-1 in queue order, if that's (nearly) free
+      const g = ord.slice(a, b); if (g.length < 2 || g.some(o => !at.has(o))) return true;
+      if (g.some((x, i) => x.qk && g.some((y, j) => j > i && y.qk === x.qk && y.qn !== x.qn))) return false;
+      const g2 = g.slice().sort((x, y) => at.get(x) - at.get(y)); if (g2.every((x, i) => x === g[i])) return true;
+      const next = ord.slice(0, a).concat(g2, ord.slice(b)), d = walk(next) - walk(ord);
+      if (d > extra) return false;
+      ord.splice(a, b - a, ...g2); plan.chosen.walk += d; return true;
+    };
+    const runs = near => {
+      const out = []; let a = 0;
+      for (let i = 1; i <= ord.length; i++) if (i === ord.length || !(kill(ord[i]) && kill(ord[i - 1]) && near(ord[i - 1], ord[i]))) { if (i - a > 1) out.push([a, i]); a = i; }
+      return out;
+    };
+    for (const [a, b] of runs((x, y) => x.node === y.node)) tidy(a, b, 1);
+    for (const [a, b] of runs((x, y) => T.T(x.node, y.node) <= NEAR_SECS)) tidy(a, b, NEAR_TOTAL);
+  }
   function assign(plan, q) {
     if (!plan) return null;
     const rows = q.slots.map((opts, i) => ({ opts, pos: i + 1, sig: opts[0].rowSig }));
+    try { settleOrder(plan, rows); } catch (e) { /* keep the plan's own order */ }
     const used = new Set();
     return plan.chosen.order.map((st, k) => {
       const cands = rows.filter(r => r.sig === st.rowSig && !used.has(r));
@@ -1751,13 +1929,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const phoneOn = () => !!((cfg.phoneTopic || '').trim() || (cfg.phoneHook || '').trim());
   function phonePush(kind, title, message) {
     if (!phoneOn()) return;
-    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: !!cfg.phoneLucky, test: true }[kind];
+    const want = { fix: cfg.phoneFix !== false, low: cfg.phoneLow !== false, idle: cfg.phoneIdle !== false, lucky: cfg.phoneLuck !== false, drop: cfg.phoneDrop !== false, ext: cfg.phoneExt !== false, test: true }[kind];
     if (!want) return;
-    const now = Date.now(), gap = kind === 'test' ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes
+    const now = Date.now(), gap = ['test', 'drop', 'lucky', 'ext'].includes(kind) ? 0 : 5 * 60e3;   // at most one text of each kind every 5 minutes; 2.3: every new item and every new lucky task gets its own
     if (lastPhone[kind] && now - lastPhone[kind] < gap) return;
     lastPhone[kind] = now;
     try {
-      chrome.runtime.sendMessage({ type: 'swc-phone', topic: (cfg.phoneTopic || '').trim(), hook: (cfg.phoneHook || '').trim(), title: 'Scapewatch: ' + title, message, high: kind === 'low' || kind === 'idle' }, r => {
+      chrome.runtime.sendMessage({ type: 'swc-phone', topic: (cfg.phoneTopic || '').trim(), hook: (cfg.phoneHook || '').trim(), title: 'Scapewatch: ' + title, message, high: kind === 'low' || kind === 'idle' || kind === 'ext' }, r => {
         void chrome.runtime.lastError;
         if (kind === 'test') flash(r && r.ok ? 'Test sent — check your phone.' : 'Test failed: ' + ((r && r.err) || 'no answer from the extension'));
       });
@@ -2015,7 +2193,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     .qrow.in{transform:translate(0,-50%)}
     .qrow.in .bd.big{opacity:.92}
     .tip{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--sep)}.sec+.tip{border-top:0}.tip>img{width:26px;height:26px;flex:0 0 auto;image-rendering:pixelated}.tip>div{min-width:0;flex:1}
-    .cin{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid var(--sep);background:var(--fill);color:var(--l1);font:13px var(--font)}.lnk{color:#5eb0ff}
+    .cin{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:7px 9px;border-radius:8px;border:1px solid var(--sep);background:var(--fill);color:var(--l1);font:13px var(--font)}.cprow{display:flex;gap:6px;align-items:stretch;margin-top:6px}.cprow .cin{flex:1;min-width:0;margin-top:0}.cin{user-select:text;-webkit-user-select:text}#clTok{-webkit-text-security:disc}.lnk{color:#5eb0ff}
     .ql{all:unset;box-sizing:border-box;pointer-events:auto;cursor:pointer;max-width:150px;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:9px;font:600 11.5px/15px var(--font);white-space:nowrap;
         color:#9ecbff;background:rgba(28,28,30,.9);box-shadow:inset 0 0 0 1.5px rgba(10,132,255,.75),0 4px 12px rgba(0,0,0,.45)}
     .ql span{overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -2044,6 +2222,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     .seg{display:flex;padding:2px;background:var(--fill);border-radius:8px;margin:0 0 10px}
     .seg button{all:unset;cursor:pointer;flex:1;text-align:center;padding:3px 0;font-size:12px;font-weight:500;color:var(--l1);border-radius:6px}
     .seg button.on{background:var(--sel);font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.24)}
+    :host(.appopen) #ov,:host(.appopen) #ov *,:host(.appopen) #hud,:host(.appopen) #hud *,:host(.appall) *{visibility:hidden !important;pointer-events:none !important}
     .tth{opacity:0 !important;pointer-events:none !important;transition:opacity .08s}
     .qp{display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(28,28,30,.9);box-shadow:0 0 0 .5px rgba(255,255,255,.16),0 4px 12px rgba(0,0,0,.5);pointer-events:auto}
     .qb{all:unset;box-sizing:border-box;position:relative;width:var(--qs,28px);height:var(--qs,28px);border-radius:7px;background:#2c2c2e;display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:.55;touch-action:manipulation}
@@ -2138,6 +2317,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   $('min').addEventListener('click', () => { cfg.collapsed = !cfg.collapsed; store.save(); render(); });
   $('gear').addEventListener('click', () => { cfg.showSettings = !cfg.showSettings; store.save(); render(); });
+  $('body').addEventListener('change', e => { const n = e.target.dataset && e.target.dataset.trialkc; if (!n) return; cfg.trialKc = { ...(cfg.trialKc || {}), [n]: Math.max(0, Math.round(Number(e.target.value) || 0)) }; store.save(); render(true); });
   $('body').addEventListener('input', e => { const cf = { clRepo: 'repo', clTok: 'token', clName: 'name' }[e.target.id]; if (cf) { cst.form[cf] = e.target.value; return; } if (e.target.id === 'bankQ') { cfg.bankQ = e.target.value; clearTimeout(window.__swq); window.__swq = setTimeout(() => { store.save(); const el = shadow.activeElement; render(true); const n = $('bankQ'); if (n && el && el.id === 'bankQ') { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); } });
   $('tabs').addEventListener('click', e => { const t = e.target.closest('button'); if (t) { cfg.tab = t.dataset.t; store.save(); render(true); } });
   $('body').addEventListener('click', e => {
@@ -2165,6 +2345,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (qfB) { const kq = qfB.dataset.qfocus; if (cfg.questFocus === kq) { cfg.questFocus = null; cfg.questFocusName = null; } else { cfg.questFocus = kq; cfg.questFocusName = qfB.dataset.qname; } store.save(); lastQueueSig = ''; tick(); render(true); flash(cfg.questFocus ? `Quest focus: ${cfg.questFocusName} — its tasks count +${cfg.questFocusBoost ?? 30}% and stack at one spot.` : 'Quest focus off.'); return; }
     const sk = e.target.closest('[data-focus]');
     if (sk) { const s = sk.dataset.focus; cfg.focusSet = isFocus(s) ? cfg.focusSet.filter(x => x !== s) : [...(cfg.focusSet || []), s]; store.save(); lastQueueSig = ''; tick(); return; }
+    const rf = e.target.closest('[data-roadfocus]');
+    if (rf) { cfg.focusSet = [...new Set([...(cfg.focusSet || []), ...rf.dataset.roadfocus.split(',')])]; store.save(); lastQueueSig = ''; tick(); render(true); return; }
     const gf = e.target.closest('[data-gfocus]');
     if (gf) { const s = gf.dataset.gfocus; if (!isFocus(s)) cfg.focusSet = [...(cfg.focusSet || []), s]; store.save(); lastQueueSig = ''; tick(); return; }
     const gd = e.target.closest('[data-gdel]');
@@ -2214,7 +2396,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       return;
     }
     if (e.target.closest('#goSync')) { cfg.tab = 'log'; cfg.statsTab = 'sync'; store.save(); render(true); return; }
+    const pb = e.target.closest('[data-paste]'); if (pb) { pasteInto(pb.dataset.paste); return; }
     if (e.target.closest('#clGo')) { cloudConnect(); return; }
+    if (e.target.closest('#upNow')) { askUpdates(true); return; }
     if (e.target.closest('#clNow')) { cst.next = 0; cloudSync(true); return; }
     if (e.target.closest('#clOff')) { cloud = { repo: '', token: '', name: cloud.name, joined: false, seen: {}, sig: '', devs: {}, lastPull: 0, lastPush: 0 }; cst.err = ''; cst.ok = null; saveCloud(); flash('Disconnected. What this device already learned stays here.'); render(true); return; }
     if (e.target.closest('#syncNow')) { pullSync(); pushSync(); flash('Syncing…'); setTimeout(() => render(true), 1500); return; }
@@ -2377,6 +2561,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     for (const x of others) { const a = lastPlan.alt && lastPlan.alt.get(x); if (a && (!best || a.score > best.a.score)) best = { x, a }; }
     if (!best) {
       if (o.autoLucky) return { tag: 'lucky', text: 'Lucky task near your best tier — always picked.' };
+      const poor = others.find(x => x.poorTo);
+      if (poor) return { tag: 'more XP', text: `${nm(o)} pays clearly more than ${nm(poor)}, per hour and in total.` };
       const lowX = others.find(x => x.low);
       return lowX ? { tag: 'skip', text: `${nm(lowX)}: ${lowX.note}` } : null;
     }
@@ -2510,7 +2696,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         (o.paired ? `<span class="tag pair" title="${esc(`One of your Slay pair — counts +${cfg.pairBoost || 0}% (Mobs tab)`)}">Pair</span>` : '') +
         (rerollFor(o.rowSig) ? `<span class="tag rrt ${(rerollShade(o.rowSig) || {}).cls || ''}" title="${esc(`${(rerollShade(o.rowSig) || {}).name || 'Reroll'}. Rerolling this row is worth it: ~${k(rerollVerdict(rerollFor(o.rowSig)).extra)} XP over this queue. Details under Reroll advisor.`)}">Reroll</span>` : '');
       const nt = o.matShort && o.simShort !== undefined ? (o.simShort ? o.simNote : '') : o.simShort ? o.simNote : o.note;
-      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : 'Bard scroll already waiting — Discover first or reroll') : ''].filter(Boolean);
+      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : 'Your scrolls are nearly full: Discover first or reroll') : ''].filter(Boolean);
       // the slot's options side by side: walk to the nearest bank and value per hour, so the choice is easy
       const slot = (lastSlots && lastSlots.find(sl => sl.includes(o))) || [o];
       const cells = slot.map(x => {
@@ -2522,7 +2708,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         return `<button class="oc${on ? ' on' : ''}${x.low ? ' lo' : ''}${x.lucky ? ' lk' : ''}${questMatters(x, chosen) ? ' qs' : ''}" ${attrs} title="${esc(tip)}">${on && isLocked(x) ? '<span class="pin"></span>' : ''}<span class="on1">${cornerMark(x)}${icon(sk2)}${tr !== undefined ? `<i>T${tr}</i>` : ''}<em>${esc(shortName(x.label))}</em>${x.scrollStop ? '<span title="Treasure-scroll stop">📜</span>' : ''}</span><span class="on2"><span class="${nb ? 'nb' : ''}">${nb ? 'no bank' : 'bank ' + mmss(bankS)}</span>${dl !== null ? `<span class="dl${dl > 15 ? ' up' : Math.abs(dl) < 15 ? ' eq' : ''}">${deltaTxt(dl)}</span>` : `<span>${kc(pickRate(x, prevNode, travel))}/h</span>`}</span></button>`;
       }).join('');
       html += `<li class="st ${done ? 'ok' : 'do'}"><div class="r1"><b>${i + 1}</b><span class="a ${done ? 'ok' : ''}">${esc(act)}</span>${tags}<span class="w" title="Walk here from the previous stop">${w < 1 ? 'same spot' : 'walk ' + mmss(w)}</span></div>
-        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.qLate ? `<div class="m qlate">Picked for XP only: its quest step (${esc(o.qLate.name)} ${o.qLate.n}/${o.qLate.m}) comes later</div>` : ''}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
+        <div class="ocs">${cells}</div>${slot.filter(x => questMatters(x, chosen)).sort((a, b) => (b === o) - (a === o)).map(x => `<div class="qln${x === o ? (questFinishes(x) ? ' fin' : '') : ' off'}" title="${esc(x.qNote || '')}">${x === o ? '' : 'Option: '}${esc(questText(x))}</div>`).join('')}${o.qLate ? `<div class="m qlate">Picked for XP only: its quest step (${esc(o.qLate.name)} ${o.qLate.n}/${o.qLate.m}) comes later</div>` : ''}${o.skill === 'kill' && weakTo((parseName(o.label) || {}).what).length ? `<div class="m" style="margin-left:30px">Weak to ${weakTxt(parseName(o.label).what)}</div>` : ''}${o.simFed ? `<div class="qln" style="color:var(--green)">${esc(o.simNote)}</div>` : ''}${warn.length ? `<div class="wn" title="${esc(warn.join('\n'))}">${esc(warn.join(' · '))}</div>` : ''}</li>`;
     });
     html += '</ol>' + parkHtml() + '<div class="key"><span><i style="box-shadow:inset 0 0 0 1.5px var(--gold)"></i>Lucky</span><span><i style="box-shadow:inset 0 0 0 1.5px var(--blue)"></i>Quest step</span><span><i style="background:var(--sel)"></i>Plan pick</span><span><b class="cn mat" style="position:static">!</b>Low materials</span><span><b class="cn drop" style="position:static"></b>Missing drops</span><span><b style="color:#ff8a80">−280</b>&nbsp;whole plan loses 280/h if you pick it</span><span><b class="rrh s1" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s2" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b><b class="rrh s3" style="width:14px;height:14px;font-size:10px;box-shadow:none">↻</b>Reroll (darker = bigger gain)</span></div>';
     if (top !== chosen) html += `<div class="alt">Without the extra lucky/quest picks: ${k(top.xph)}/hr (keeping them costs ~${k(top.xph - chosen.xph)}/hr).</div>`;
@@ -2563,6 +2749,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       ${row('showRerollHint', 'Reroll hint', 'Orange ↻ left of a row when the reroll advisor says rerolling it is worth the credits')}
       ${row('showDropDots', 'Missing-drop dots', 'Purple dot on a Slay option when that monster still has unique drops you don\'t have')}
       ${row('hideUnderTips', 'Get out of the way of game pop-ups', 'Anything of the Coach\'s that sits on top of a game pop-up fades out until it closes')}
+      ${row('hideOnApps', 'Hide while a game app is open', 'Opening Bank, Quests, Collections or anything else on the left side hides everything on this list and the task timer until you close it. The Dashboard only hides what it covers')}
+      ${row('hidePanelOnApps', '…and hide this Coach panel too', 'The panel comes back when you close the app')}
       ${row('showSummary', 'Summary line', 'XP/hr, slots to change, food, scrolls — above the current task')}
       ${row('showBankTags', 'Bank-walk times', 'Walk to the nearest bank in the corner of every option icon')}
       ${row('showBadges', 'Numbers on the icons', 'Small step numbers on the icons (only when step circles are off)')}
@@ -2635,9 +2823,18 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (sg.length) html += '<div class="m" style="margin:2px 0 3px"><b style="color:var(--l1)">Closest pairs you can fight</b> (same tier, by real walking time)</div>' + sg.map(x => `<div class="m" style="display:flex;align-items:center;gap:6px;margin-bottom:2px"><span style="flex:1">${esc(x.a.name)} + ${esc(x.b.name)} <span style="color:var(--l3)">· ${x.secs !== null ? mmss(x.secs) + ' walk apart' : Math.round(x.d) + 'px apart'}</span></span><button class="btn mini" data-pairuse="${esc(x.a.name.toLowerCase() + '|' + x.b.name.toLowerCase())}">Use</button></div>`).join('');
     return html;
   }
+  // 2.5: the two attack types a monster defends worst against (its lowest defence numbers)
+  function weakTo(nm) { const m = DATA && DATA.mob[String(nm || '').toLowerCase()]; return m && m.def ? Object.entries(m.def).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([s2, d]) => ({ s: s2, d })) : []; }
+  const weakTxt = nm => { const w = weakTo(nm), mine = wornStyle(); return w.map(x => `<b style="color:${x.s === mine ? 'var(--green)' : 'var(--l1)'}" title="${cap(x.s)} defence ${x.d}">${x.s}</b>`).join(' or '); };
+  function weakHtml() {
+    const sl = (lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1, ms = Object.values(DATA.mob).filter(m => m.name && m.def && m.slayReq).sort((a, b) => b.slayReq - a.slayReq), mine = wornStyle();
+    const row = m => `<tr${m.slayReq > sl ? ' style="opacity:.55"' : ''}><td>${esc(m.name)}</td><td style="text-align:left">${weakTxt(m.name)}</td><td>${m.slayReq}</td></tr>`, head = '<tr><th>Monster</th><th style="text-align:left">Weak to</th><th>Slay</th></tr>';
+    const near = ms.filter(m => m.slayReq > sl - 10 && m.slayReq <= sl + 9), rest = ms.filter(m => !near.includes(m));
+    return `<div class="sec">What each monster is weak to</div><table>${head}${near.map(row).join('')}</table><details class="more"><summary>All monsters</summary><table>${head}${rest.map(row).join('')}</table></details><div class="alt">The two attack types it defends worst against, weakest first.${mine ? ` Green = what you're using now (${mine}).` : ''}</div>`;
+  }
   function mobsHtml() {
     const rows = Object.values(mobStats).filter(m => m.kills > 0).sort((a, b) => b.kills - a.kills);
-    let html = pairHtml() + '<div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills.</div>';
+    let html = pairHtml() + (DATA ? weakHtml() : '') + '<div class="sec">Your fights</div><div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills.</div>';
     if (!rows.length) return html + '<div class="msg">No kills tracked yet — do a Slay task and they\'ll show up here.</div>' + foodHtml();
     html += '<table><tr><th>Monster</th><th>Kills</th><th>Slay/kill</th><th>XP/kill</th><th>Sec/kill</th><th>XP/hr</th></tr>';
     for (const m of rows) {
@@ -2741,7 +2938,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       html += '</table><div class="alt">When one of these shows up in your queue, the plan already knows whether you have enough materials.</div>';
     }
     // gear check: best gear in your bank per slot vs what you're wearing
-    html += gearAdviceHtml(items, name);
+    html += gearAdviceHtml(items, name) + gearHtml(items, name);
     // changes this session
     const st = bank.start && bank.start.items;
     if (st) {
@@ -2760,46 +2957,25 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   function gearAdviceHtml(items, name) {
     const A = gearAdvice(items), G = DATA.gear || {};
-    const nm = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="" style="width:16px;height:16px;vertical-align:-3px;image-rendering:pixelated"> ${esc(name(id))} <span style="color:var(--l3)">T${G[id].tier}</span>`;
-    const vs = id => { const c = A.cur[G[id].slot]; return c ? ` <span class="m">instead of ${esc(name(c))} (T${G[c].tier})</span>` : ' <span class="m">— nothing there yet</span>'; };
+    const nm = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="" style="width:16px;height:16px;vertical-align:-3px;image-rendering:pixelated"> ${esc(name(id))} <span style="color:var(--l3)">${G[id].lab}</span>`;
+    const vs = id => { const c = A.cur[G[id].slot]; return c ? ` <span class="m">instead of ${esc(name(c))} (${G[c].lab})</span>` : ' <span class="m">— nothing there yet</span>'; };
     let html = `<div class="sec">Gear advisor${A.wornFam ? ` · ${A.wornFam}` : ''}</div>`;
     if (!A.known) html += '<div class="m" style="margin-bottom:4px">Open your equipment screen once so this compares with what you\'re wearing (for now it compares with the best gear in your bank).</div>';
+    const plus = id => { const g = G[id], c = G[A.cur[g.slot]], fam = (MELEE.includes(A.st) ? 'melee' : A.st) + '_s', d = k2 => g.st[k2] - (c ? c.st[k2] : 0), n = v => (v > 0 ? '+' : '') + v; return ` <span class="m">(${n(d(A.st))} ${A.st} attack, ${n(d(fam))} strength)</span>`; };
     const block = (title, list, fn) => (list.length ? `<div class="m" style="margin:6px 0 2px"><b style="color:var(--l1)">${title}</b></div>` + list.slice(0, 4).map(fn).join('') : '');
-    html += block('Wear now (in your bank)', A.wear, id => `<div class="m">⬆ ${cap(G[id].slot)}: ${nm(id)}${vs(id)}</div>`);
-    html += block('Make now (you have the materials and level)', A.make, x => `<div class="m">${icon(x.R.s)} ${cap(G[x.id].slot)}: ${nm(x.id)}${vs(x.id)}</div>`);
+    html += block('Wear now (in your bank)', A.wear, id => `<div class="m">⬆ ${cap(G[id].slot)}: ${nm(id)}${vs(id)}${plus(id)}</div>`);
+    html += block('Make now (you have the materials and level)', A.make, x => `<div class="m">${icon(x.R.s)} ${cap(G[x.id].slot)}: ${nm(x.id)}${vs(x.id)}${plus(x.id)}</div>`);
     html += block('One material short', A.almost, x => `<div class="m">${icon(x.R.s)} ${nm(x.id)} — need ${x.miss.qty.toLocaleString()} ${esc(name(x.miss.id))}, have ${x.have.toLocaleString()}</div>`);
-    html += block('Worth hunting (monster drops)', A.hunt, x => `<div class="m">${cap(G[x.id].slot)}: ${nm(x.id)} from ${esc(x.m.name)} (1/${x.d.one.toLocaleString()}${x.m.slayReq ? ` · Slay ${x.m.slayReq}` : ''})</div>`);
+    html += block('Worth hunting (monster drops)', A.hunt, x => `<div class="m">${cap(G[x.id].slot)}: ${nm(x.id)} from ${esc(x.m.name)} (1/${x.d.one.toLocaleString()}${x.m.slayReq ? ` · Slay ${x.m.slayReq}` : ''})${plus(x.id)}</div>`);
     if (!A.wear.length && !A.make.length && !A.almost.length && !A.hunt.length) html += '<div class="m">✓ Nothing better to wear, make or hunt right now.</div>';
-    else html += `<div class="alt">Compared by tier, then total stats${A.wornFam ? `; weapons only against ${A.wornFam} weapons, since that's what you're using` : ''}. Wearing gear may need combat levels the Coach can't check.</div>`;
+    else html += `<div class="alt">Compared for ${A.wornFam || 'your'} damage: attack and strength in the style of the weapon you're wearing. Arrows and missiles never count for melee. Wearing gear may need combat levels the Coach can't check.</div>`;
     return html;
   }
+  // 2.5: the best set you own for each style, so you can switch to what a monster is weak to
   function gearHtml(items, name) {
-    const G = DATA.gear || {}, eq = bank.equipped || {};
-    const better = (a, b) => !b || a.tier > b.tier || (a.tier === b.tier && a.score > b.score);
-    const bestBy = {};
-    for (const id of Object.keys(items)) {
-      const g = G[id]; if (!g || !(items[id] > 0)) continue;
-      const key = g.slot + (g.slot === 'mainhand' && g.style ? '|' + g.style : '');
-      if (better(g, bestBy[key] && G[bestBy[key]])) bestBy[key] = id;
-    }
-    const keys = Object.keys(bestBy);
-    if (!keys.length) return '';
-    const known = !!bank.eqKnown || Object.keys(eq).length >= 2;
-    let html = '<div class="sec">Gear check</div>', ups = 0;
-    const rows = [];
-    for (const key of keys.sort()) {
-      const [slot, style] = key.split('|'), id = bestBy[key], g = G[id];
-      const wornId = eq[slot], w = wornId && G[wornId];
-      if (known) {
-        if (w && !better(g, w)) continue;
-        if (slot === 'mainhand' && w && w.style && style && w.style !== style) continue; // only compare weapons of the same style
-        ups++;
-        rows.push(`<div class="m">⬆ <b style="color:#7fe0a0">${cap(slot)}</b>: ${esc(name(id))} (T${g.tier})${w ? ` instead of ${esc(name(wornId))} (T${w.tier})` : ' — nothing worn there'}</div>`);
-      } else rows.push(`<div class="m"><b style="color:var(--l1)">${cap(slot)}${style ? ' (' + style + ')' : ''}</b>: ${esc(name(id))} (T${g.tier})</div>`);
-    }
-    if (known) html += ups ? rows.join('') + '<div class="alt">Better gear sitting in your bank (if your levels allow it). Weapons are only compared with the same attack style.</div>' : '<div class="m">✓ You\'re wearing the best gear you have in the bank.</div>';
-    else html += '<div class="m" style="margin-bottom:3px">Best gear in your bank per slot. Open your equipment screen once and this will show only real upgrades.</div>' + rows.slice(0, 12).join('');
-    return html;
+    const order = ['mainhand', 'offhand', 'ammo', 'neck', 'cape', 'ring1', 'ring2', 'hands', 'head', 'body', 'legs', 'belt'], G = DATA.gear || {};
+    const rows = [...MELEE, 'range', 'magic'].map(st => { const b = bestSet(items, st); if (!b.mainhand) return ''; return `<div class="tip"><div><b>${cap(st)}</b> <span class="m">${esc(name(b.mainhand.id))} ${G[b.mainhand.id].lab}</span><div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:3px">${order.filter(k2 => b[k2]).map(k2 => `<img src="/assets/icons/items/${esc(b[k2].id)}.png" title="${esc(cap(k2) + ': ' + name(b[k2].id) + ' ' + G[b[k2].id].lab)}" alt="${esc(name(b[k2].id))}" style="width:22px;height:22px;image-rendering:pixelated">`).join('')}</div></div></div>`; }).filter(Boolean);
+    return rows.length ? '<div class="sec">Best set you own, by style</div>' + rows.join('') + '<div class="alt">Hover an item for its name.</div>' : '';
   }
   // "Copy page info": a short read-only summary of how the game lays out its item icons, so Claude can fix
   // readers (bank, gear, food) without anyone poking at the game. No names, chat or account details.
@@ -2945,7 +3121,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function finishTask(r) {
     const n = r.last - r.p0;
     if (r.bad || n < 3 || r.act < 45 || !r.pu || !r.xu) return;
-    track.tasks.unshift({ t: Date.now(), s: r.s, v: r.v, w: r.w, tier: r.tier, n, act: Math.round(r.act), xp: Math.round(r.xp), pu: +r.pu.toFixed(3), xu: +r.xu.toFixed(2), xm: r.xm, lk: r.lk, sc: r.sc, ...(r.cp === 1 || r.cp === 0 ? { cp: r.cp } : {}) });
+    track.tasks.unshift({ t: Date.now(), s: r.s, v: r.v, w: r.w, tier: r.tier, n, act: Math.round(r.act), xp: Math.round(r.xp), pu: +r.pu.toFixed(3), xu: +r.xu.toFixed(2), xm: r.xm, lk: r.lk, sc: r.sc, ...(r.cp === 1 || r.cp === 0 ? { cp: r.cp } : {}), ...(r.sg !== undefined ? { sg: r.sg } : {}), ...(r.ss !== undefined ? { ss: r.ss, sf: r.sf || 0 } : {}) });
     track.tasks = track.tasks.slice(0, 600);
     store.saveTrack(); computeCalib(); cst.dirty = true;
   }
@@ -2987,7 +3163,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const foodOnly = f => Object.entries(f || {}).reduce((a, [id, q]) => a + (DATA && DATA.food[id] && DATA.food[id].kind === 'food' ? q : 0), 0);
   function foodPerKill(mob) {   // cooked food eaten per kill: this monster if measured, else your average over all monsters
     const mk = String(mob).toLowerCase(), st = mobStats[mk], f = food.byMob[mk];
-    if (st && st.kills >= 5 && f) return foodOnly(f) / st.kills;
+    if (st && st.kills >= 20 && f) return foodOnly(f) / st.kills;
     let n = 0, kk = 0;
     for (const [m, ff] of Object.entries(food.byMob)) { const s2 = mobStats[m]; if (s2 && s2.kills >= 5) { n += foodOnly(ff); kk += s2.kills; } }
     return kk >= 20 ? n / kk : null;
@@ -3167,34 +3343,67 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
 
   // ---------- 8) gear: wear, make, hunt ----------
   const styleFam = st => (!st ? null : /range|crossbow|bow/.test(st) ? 'range' : /magic|wand|staff/.test(st) ? 'magic' : 'melee');
+  // 2.5: gear is compared for ONE fighting style: attack + 2x strength in that style (strength sets how hard you hit), and a
+  // little for defence. Item tiers aren't comparable between kinds (a T8 arrow is no use to an axe; a T5 whetstone is), so
+  // ammo that doesn't work with the style never counts.
+  const MELEE = ['stab', 'slash', 'crush'];
+  const aStyle = x => (!x ? null : MELEE.includes(x) ? x : styleFam(x));
+  const wornStyle = () => { const g = DATA && DATA.gear && DATA.gear[(bank.equipped || {}).mainhand]; return g ? aStyle(g.style) : null; };
+  function gearVal(g, st) {
+    if (!g || !g.st || !st) return -1e9;
+    if (g.slot === 'mainhand' && aStyle(g.style) !== st) return -1e9;
+    if (g.only && !g.only.includes(st)) return -1e9;
+    if (g.need && !g.need.some(x => aStyle(x) === st)) return -1e9;
+    const str = g.st[(MELEE.includes(st) ? 'melee' : st) + '_s'], off = g.st[st] + 2 * str;   // max hit in the game = level x (strength + 64) / 640
+    if (g.slot === 'ammo' && str <= 0) return -1e9;
+    // weapons: per second. 130 = that 64 plus about what the rest of your gear adds, which a faster weapon uses more often
+    return g.slot === 'mainhand' ? (off + 260) * 3 / g.speed : off + g.st.def / 1000;   // defence only breaks ties
+  }
+  // the best thing you have (worn or banked) in every slot for a style
+  function bestSet(items, st) {
+    const G = DATA.gear || {}, out = {};
+    for (const id of new Set([...Object.values(bank.equipped || {}), ...Object.keys(items).filter(i => items[i] > 0)])) {
+      const g = G[id]; if (!g || g.slot === 'special') continue; const v = gearVal(g, st); if (v < -1e8) continue;
+      if (!out[g.slot] || v > out[g.slot].v) out[g.slot] = { id, v };
+    }
+    if (out.mainhand && G[out.mainhand.id].two) delete out.offhand;
+    return out;
+  }
   function gearAdvice(items) {
-    const G = DATA.gear || {}, eq = bank.equipped || {}, known = !!bank.eqKnown || Object.keys(eq).length >= 2;
-    const better = (a, b) => !b || a.tier > b.tier || (a.tier === b.tier && a.score > b.score);
-    const lv = lastSkills || {};
-    // what you have per slot: worn (if known) or the best in your bank
-    const cur = {};
-    if (known) for (const [slot, id] of Object.entries(eq)) if (G[id]) cur[slot] = id;
-    for (const id of Object.keys(items)) { const g = G[id]; if (g && items[id] > 0 && !known && better(g, cur[g.slot] && G[cur[g.slot]])) cur[g.slot] = id; }
-    const wornFam = cur.mainhand && G[cur.mainhand] ? styleFam(G[cur.mainhand].style) : null;
-    const beats = (id) => { const g = G[id]; if (!g) return false; if (g.slot === 'mainhand' && wornFam && styleFam(g.style) !== wornFam) return false; const c = cur[g.slot]; return better(g, c && G[c]) && id !== c; };
-    const wear = [], make = [], almost = [], hunt = [];
-    if (known) for (const id of Object.keys(items)) if (items[id] > 0 && beats(id)) wear.push(id);
+    const G = DATA.gear || {}, eq = bank.equipped || {}, known = !!bank.eqKnown || Object.keys(eq).length >= 2, lv = lastSkills || {};
+    const banked = Object.keys(items).filter(id => G[id] && items[id] > 0);
+    const cur = {}; if (known) for (const [slot, id] of Object.entries(eq)) if (G[id]) cur[slot] = id;
+    const wp = cur.mainhand || banked.filter(id => G[id].slot === 'mainhand').sort((a, b) => G[b].tier - G[a].tier || G[b].score - G[a].score)[0];
+    const st = wp ? aStyle(G[wp].style) : null, wornFam = st;
+    if (!st) return { known, cur, wear: [], make: [], almost: [], hunt: [], wornFam: null };
+    const own = {}; for (const [slot, x] of Object.entries(bestSet(items, st))) own[slot] = x.id;
+    if (!known) { Object.assign(cur, own); }
+    // id beats ref (what you wear, or the best you have) for this style
+    const beats = (id, ref) => {
+      const g = G[id], r = ref && G[ref], v = gearVal(g, st); if (!g || v < -1e8 || id === ref) return false;
+      if (g.slot === 'special' && (!r || r.sp !== g.sp)) return false;              // different specials do different things
+      if (g.slot === 'offhand' && wp && G[wp].two) return false;                    // no hand free
+      if (g.slot === 'mainhand' && r && r.two !== g.two) return false;
+      if (r && r.keep && !g.keep) return false;                                     // lifesteal and passives are your call
+      return v > (r ? Math.max(-1e6, gearVal(r, st)) : 0) + (g.st.def > (r && r.st ? r.st.def : 0) ? 0.004 : 0.9);
+    };
+    const gain = id => gearVal(G[id], st) - (cur[G[id].slot] ? Math.max(0, gearVal(G[cur[G[id].slot]], st)) : 0);
+    const top = (l, f) => { const by = {}; l.forEach(x => { const id = f(x), sl = G[id].slot; if (!by[sl] || gain(id) > gain(f(by[sl]))) by[sl] = x; }); return Object.values(by).sort((a, b) => gain(f(b)) - gain(f(a))); };
+    const ref = slot => { const a = cur[slot], b = own[slot]; return a && b ? (gearVal(G[b], st) > gearVal(G[a], st) ? b : a) : a || b; };
+    const wear = known ? top(banked.filter(id => beats(id, cur[G[id].slot])), x => x) : [], make = [], almost = [], hunt = [];
     for (const [id, R] of Object.entries(DATA.recipe || {})) {
-      if (!G[id] || !beats(id)) continue;
+      if (!G[id] || !beats(id, ref(G[id].slot))) continue;
       const L = (lv[R.s] && lv[R.s].lvl) || 0; if (L < R.req) continue;
       const miss = R.mats.filter(m => (items[m.id] || 0) < m.qty);
       if (!miss.length) make.push({ id, R }); else if (miss.length === 1) almost.push({ id, R, miss: miss[0], have: items[miss[0].id] || 0 });
     }
     const slayL = (lv.slay && lv.slay.lvl) || 1;
     for (const m of Object.values(DATA.mob)) for (const d of m.allDrops || []) {
-      if (!G[d.id] || !beats(d.id) || (m.slayReq || 1) > slayL + 5) continue;
+      if (!G[d.id] || !beats(d.id, ref(G[d.id].slot)) || (m.slayReq || 1) > slayL + 5) continue;
       hunt.push({ id: d.id, m, d });
     }
-    const rank = (a, b) => G[b.id || b].tier - G[a.id || a].tier || G[b.id || b].score - G[a.id || a].score;
-    wear.sort(rank); make.sort(rank); almost.sort(rank);
-    hunt.sort((a, b) => G[b.id].tier - G[a.id].tier || b.d.p - a.d.p);
-    const seenH = new Set(); const hunt2 = hunt.filter(h => { const key = G[h.id].slot; if (seenH.has(key + h.id)) return false; seenH.add(key + h.id); return true; });
-    return { known, cur, wear, make, almost, hunt: hunt2, wornFam };
+    const seenH = new Set(), hunt2 = hunt.sort((a, b) => gain(b.id) - gain(a.id) || b.d.p - a.d.p).filter(h => !seenH.has(h.id) && seenH.add(h.id));
+    return { known, cur, wear, make: top(make, x => x.id), almost: top(almost, x => x.id), hunt: hunt2, wornFam, st };
   }
 
   // ---------- 10) reports ----------
@@ -3344,7 +3553,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function statsHtml() {
     const t = cfg.statsTab || 'report';
     const seg = `<div class="seg">${[['report', 'Report'], ['model', 'Model'], ['history', 'History'], ['sync', 'Sync']].map(([kk, l]) => `<button data-stab="${kk}" class="${t === kk ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-    return seg + (t === 'sync' ? cloudHtml() : t === 'model' ? modelHtml() : t === 'history' ? logHtml() : reportHtml());
+    return seg + (t === 'sync' ? cloudHtml() + updatesHtml() : t === 'model' ? modelHtml() : t === 'history' ? logHtml() : reportHtml());
   }
 
   // ---------- 2.1: Tips — daily tools, drops worth chasing, what paid off ----------
@@ -3459,19 +3668,148 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return `<table>${row(`Coach's picks (${c.n} task${c.n === 1 ? '' : 's'})`, c.r === null ? '—' : kc(c.r) + '/h', 'XP per hour while working, walking not included')}${row(`Your own picks (${m.n})`, m.r === null ? '—' : kc(m.r) + '/h', 'Tasks where you chose something else')}${pr.length ? row('Did as well as predicted', `${good} of ${pr.length}`, 'At least 90% of the predicted XP per hour') : ''}${rr.length ? row(`Rerolls that helped`, `${rr.filter(x => x.a > 0).length} of ${rr.length}`) : ''}${tl.length ? row('Daily tools used where suggested', `${tl.filter(x => x.f).length} of ${tl.length}`) : ''}</table>
       ${tr.n >= 3 ? `<div class="m">Rerolls have given ${Math.round(tr.raw * 100)}% of what was predicted, so the Coach now counts them at ${Math.round(tr.f * 100)}%.</div>` : ''}`;
   }
+  // 2.5: necklaces. Five styles, five tiers; every T5 one comes from the Ancient Demon.
+  function neckHtml() {
+    const G = DATA.gear || {}, src = {}, sl = (lastSkills && lastSkills.slay && lastSkills.slay.lvl) || 1;
+    for (const m of Object.values(DATA.mob)) for (const d of m.allDrops || []) if (/^(stab|slash|crush|range|magic)_amulet_t\d$/.test(d.id) && G[d.id]) src[d.id] = { m, d };
+    if (!Object.keys(src).length) return '';
+    const st = [...MELEE, 'range', 'magic'], has = id => !!owned[id] || !!(src[id] && col[src[id].d.key]), id = (s2, t) => `${s2}_amulet_t${t}`;
+    let h = '<div class="sec">Necklaces</div><table><tr><th></th>' + [1, 2, 3, 4, 5].map(t => `<th>T${t}</th>`).join('') + '</tr>' + st.map(s2 => `<tr><td>${cap(s2)}</td>${[1, 2, 3, 4, 5].map(t => `<td title="${src[id(s2, t)] ? esc(src[id(s2, t)].m.name + ', 1 in ' + src[id(s2, t)].d.one.toLocaleString()) : ''}">${has(id(s2, t)) ? '<b style="color:var(--green)">✓</b>' : '<span style="color:var(--orange)">✗</span>'}</td>`).join('')}</tr>`).join('') + '</table>';
+    // per style: the next one above the best you have
+    const next = st.map(s2 => { const best = [5, 4, 3, 2, 1].find(t => has(id(s2, t))) || 0; return best < 5 && src[id(s2, best + 1)] ? { s2, t: best + 1, ...src[id(s2, best + 1)] } : null; }).filter(Boolean);
+    next.filter(x => x.t < 5).forEach(x => { const r = mobRates(x.m.name); h += `<div class="tip">${itemImg(x.d.id)}<div><b>${esc(x.d.name)} T${x.t}</b> <span class="m">${esc(x.m.name)}, 1 in ${x.d.one.toLocaleString()} (~${dur(x.d.one * r.secPerKill)})</span><div class="m">Weak to ${weakTxt(x.m.name)}.${sl - x.m.slayReq >= 10 ? ' It\'s 10+ levels under you, so this is for the item, not XP.' : ''}</div></div></div>`; });
+    const t5 = st.filter(s2 => !has(id(s2, 5)) && src[id(s2, 5)]);
+    if (t5.length) {
+      const x = src[id(t5[0], 5)], r = mobRates(x.m.name), n = killsToFinish(t5.map(s2 => src[id(s2, 5)].d.p)), first = 1 / t5.reduce((a, s2) => a + src[id(s2, 5)].d.p, 0);
+      h += `<div class="tip">${itemImg(id(t5[0], 5))}<div><b>T5: ${t5.map(cap).join(', ')}</b> <span class="m">${esc(x.m.name)}, 1 in ${x.d.one.toLocaleString()} each</span><div class="m">${sl < x.m.slayReq ? `Needs Slay ${x.m.slayReq} (you're ${sl}). ` : ''}Weak to ${weakTxt(x.m.name)}. First one after ~${Math.round(first).toLocaleString()} kills (~${dur(first * r.secPerKill)}), all ${t5.length} after ~${Math.round(n / 100) * 100} (~${dur(n * r.secPerKill)}${r.measured ? '' : ', estimated'}).</div></div></div>`;
+    }
+    return h;
+  }
+  // 2.5: the next Mastery trial: what it asks for, what you have, and the cheapest levels to get there
+  const TRIALS = [['Feeble', 20, 900, 20, 'lucky_stamp'], ['Dire', 40, 1500, 50, 'bounty_seal'], ['Savage', 60, 2100, 110, 'masters_writ'], ['Fell', 70, 2400, 130, 'fourth_option'], ['Ancient', 80, 2700, 180, 'globe_of_skills_t2']], TRIAL_KC = [100, 250, 500, 1000, 3000];
+  const ALL30 = ['life', 'spirit', 'strike', 'heft', 'sight', 'draw', 'focus', 'surge', 'dodge', 'defend', 'slay', 'vigor', 'delve', 'fortify', 'luck', 'alms', 'fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'plunder', 'barter', 'bard', 'discover'];
+  const QUEUE_SK = ['fish', 'cook', 'mine', 'smith', 'forage', 'craft', 'invoke', 'imbue', 'farm', 'brew', 'plunder', 'barter', 'bard', 'discover', 'vigor'];
+  function trialHtml() {
+    const sk = lastSkills || {}, have = ALL30.filter(s2 => sk[s2] && sk[s2].lvl); if (have.length < 30) return '';
+    let i = 0; TRIALS.forEach((t, j) => { if (owned[t[4]]) i = j + 1; }); if (i === 3 && owned.globe_of_skills_t1) i = 4;
+    if (i >= TRIALS.length) return '';
+    const [nm, L, T, Q] = TRIALS[i], n = i + 1, low = nm.toLowerCase(), tot = have.reduce((a, s2) => a + sk[s2].lvl, 0), under = have.filter(s2 => sk[s2].lvl < L).sort((a, b) => sk[a].lvl - sk[b].lvl);
+    const un = [[`dungeon_glyph_t${n}`, `${nm} Dungeon Glyph (fast clear)`], [`dungeon_tablet_t${n}`, `${nm} Dungeon Tablet (${TRIAL_KC[i].toLocaleString()} clears)`], [`chaos_glyph_${low}`, `Chaos ${nm} Glyph`], [`chaos_tablet_${low}`, `Chaos ${nm} Tablet`], [`gauntlet_banner_t${n}`, `Fortress Banner T${n}`], [`gauntlet_ledger_t${n}`, `Fortress Ledger T${n}`]];
+    const miss = un.filter(([id]) => !owned[id]), line = (ok2, t) => `<div class="m" style="margin:3px 0"><b style="color:${ok2 ? 'var(--green)' : 'var(--orange)'}">${ok2 ? '✓' : '✗'}</b> ${t}</div>`;
+    let h = `<div class="sec">Road to the ${nm} Trial</div>`;
+    h += line(tot >= T, `Total level <b>${tot.toLocaleString()}</b> / ${T.toLocaleString()}${tot < T ? ` (${T - tot} to go)` : ''}`);
+    h += line(!under.length, under.length ? `Every skill at ${L}: ${under.map(s2 => `${cap(s2)} ${sk[s2].lvl}`).join(', ')}` : `Every skill at ${L}`);
+    h += line(!miss.length, miss.length ? `Still missing: ${miss.map(x => esc(x[1])).join(', ')}` : 'All six dungeon and Fortress unlocks');
+    h += `<div class="m" style="margin:3px 0"><b>?</b> ${Q} quests finished. The Coach can't count them: check the quest's page in the game.</div>`;
+    if (miss.some(x => x[0].startsWith('dungeon_tablet'))) {
+      const kc2 = Math.max(0, Math.min(TRIAL_KC[i], (cfg.trialKc || {})[low] || 0));
+      h += `<div class="m" style="margin:6px 0">${nm} Dungeon clears so far: <input type="number" min="0" max="${TRIAL_KC[i]}" data-trialkc="${low}" value="${kc2 || ''}" placeholder="from the game" style="width:96px;background:var(--fill);color:var(--l1);border:1px solid var(--sep);border-radius:6px;padding:3px 6px">${kc2 ? ` ${(TRIAL_KC[i] - kc2).toLocaleString()} left, ~${dur((TRIAL_KC[i] - kc2) * 180)} at 3 min each` : ''}</div>`;
+    }
+    // cheapest next levels: skills under the bar first, then whatever gives a level soonest
+    const cost = s2 => { const v = sk[s2], r = rateFor(s2) || goalRate(s2), x = v.xp !== null && v.xp !== undefined ? v.xp : XP_TABLE[v.lvl]; return r && r.rate > 0 && XP_TABLE[v.lvl + 1] ? { s: s2, left: Math.max(0, XP_TABLE[v.lvl + 1] - x), hrs: Math.max(0, XP_TABLE[v.lvl + 1] - x) / r.rate } : null; };
+    const cheap = QUEUE_SK.map(cost).filter(Boolean).sort((a, b) => a.hrs - b.hrs).slice(0, 5);
+    if ((tot < T || under.length) && cheap.length) h += `<div class="m" style="margin-top:6px"><b style="color:var(--l1)">Quickest levels right now</b></div><table>${cheap.map(x => `<tr><td>${icon(x.s)} ${cap(x.s)} ${sk[x.s].lvl} → ${sk[x.s].lvl + 1}</td><td>${kc(x.left)} XP</td><td>~${dur(x.hrs * 3600)}</td></tr>`).join('')}</table>`;
+    const style = under.filter(s2 => ['focus', 'surge', 'sight', 'draw', 'strike', 'heft'].includes(s2));
+    if (style.length) h += `<div class="m" style="margin-top:4px">${style.map(cap).join(', ')} only go${style.length > 1 ? '' : 'es'} up by fighting that way: use ${[...new Set(style.map(s2 => (/focus|surge/.test(s2) ? 'magic' : /sight|draw/.test(s2) ? 'range' : 'melee')))].join(' or ')} on Slay monsters weak to it.</div>`;
+    const want = under.filter(s2 => QUEUE_SK.includes(s2));
+    if (want.length && want.some(s2 => !isFocus(s2))) h += `<div style="margin-top:6px"><button class="btn" data-roadfocus="${want.join(',')}" title="Adds these to your focus skills, so the plan stops marking them down">Focus the plan on ${want.map(cap).join(', ')}</button></div>`;
+    return h;
+  }
   const itemImg = id => `<img src="/assets/icons/items/${esc(id)}.png" alt="">`;
   function tipsHtml() {
     const tt = toolTips(), ch = chaseList().slice(0, 6), rl = raidList();
     const names = l => l.slice(0, 4).map(d => { const f = toolFam(d.id); return (f ? `T${f.t} ` : '') + esc(d.name); }).join(', ') + (l.length > 4 ? ` +${l.length - 4} more` : '');
-    let h = '<div class="sec" style="margin-top:0">Daily tools</div>';
+    let h = '<div class="sec" style="margin-top:0">Daily tools</div>'; const road = trialHtml(), neck = neckHtml();
     if (!tt.have.length) h += '<div class="m">You don\'t have the Lucky Stamp, Bounty Seal or Master\'s Writ yet (or your bank hasn\'t been read). They come from the Mastery trial quests.</div>';
     else if (!lastPlan) h += '<div class="m">Waiting for your queue.</div>';
     else if (!tt.ready.length) h += `<div class="m">Used for today. New ones at ${resetTxt()}.</div>`;
     else h += tt.tips.map(x => `<div class="tip">${itemImg(TOOLS[x.t].id)}<div><b>${esc(x.title)}</b><div class="m">${esc(x.why)}</div></div></div>`).join('') + `<div class="m">${tt.tips.length ? 'Use them' : 'Ready, but nothing in this queue is worth one yet. Use them'} before ${resetTxt()}, when they reset.</div>`;
+    h += road + scrollsHtml() + neck;
     h += '<div class="sec">Drops worth chasing</div>' + (ch.length ? ch.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.m.name)}</b> <span class="m">~${x.hrs < 1 ? Math.max(1, Math.round(x.hrs * 60)) + ' min' : x.hrs < 10 ? x.hrs.toFixed(1) + ' h' : Math.round(x.hrs) + ' h'} per new drop${x.measured ? '' : ' (estimate)'}</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}. ` : ''}${x.miss.length > x.up.length ? `${x.up.length ? 'Also m' : 'M'}issing ${names(x.miss.filter(d => !x.up.includes(d)))}.` : ''}${x.low ? ' 10+ levels under you, so low XP.' : ''}</div></div></div>`).join('') : '<div class="m">You have every unique drop you can get at your Slay level.</div>');
     if (rl.length) h += '<div class="sec">Dungeons</div>' + rl.map(x => `<div class="tip">${itemImg((x.up[0] || x.miss[0]).id)}<div><b>${esc(x.r.name)}</b> <span class="m">${x.r.rare.length - x.miss.length}/${x.r.rare.length}, ~${Math.max(1, Math.round(x.runs))} runs per new rare</span><div class="m">${x.up.length ? `Better than what you own: ${names(x.up)}.` : `Missing ${names(x.miss)}.`}</div></div></div>`).join('');
     h += '<div class="sec">What paid off</div>' + resultsHtml();
     h += `<div class="sec">Devices</div><div class="m">${cloudOn() ? `Sharing with ${Object.keys(cloud.devs).length || 'no'} other device${Object.keys(cloud.devs).length === 1 ? '' : 's'}, checked ${ago(cloud.lastPull)}.` : 'This device learns on its own.'} <button class="btn" id="goSync">${cloudOn() ? 'Details' : 'Set up sharing'}</button></div>`;
+    return h;
+  }
+
+  // ---------- 2.1.2: treasure scrolls — how many Bard makes, how fast Discover uses them, and which to do next ----------
+  // Game rules: a Bard task of tier T can roll scrolls T0..T+1, each about 1 in 300 per action. You can hold 1 + your
+  // Enchanted Lenses of each tier. A tier T scroll has ceil((T+1)/2) steps. Discover finishes a step 2% (level 1) to 10%
+  // (level 99) of the time, for scrolls up to one tier above it. Your own results take over as they come in.
+  const scTop = t => Math.min(10, (t ?? 0) + 1), scSteps = t => Math.ceil((t + 1) / 2);
+  const scPrior = t => { const k2 = scTop(t) + 1; return k2 / (297 + k2); };
+  let scrolls = null, scPrev = null, scDom = '';   // scrolls = { held: {tier: n}, left: {tier: steps left}, n, steps }
+  function readScrolls() {
+    const sl = [...document.querySelectorAll('.inv-slot.bank-slot')]; if (sl.length < 30) return null;   // bank not on the page
+    const s = { held: {}, left: {}, n: 0, steps: 0, sig: '', vis: sl[0].getClientRects().length > 0 };
+    for (const e of sl) {
+      const im = e.querySelector('img'), m = im && (im.getAttribute('src') || '').match(/treasure_scroll_t(\d+)\./); if (!m || e.classList.contains('bank-placeholder')) continue;
+      const t = Number(m[1]), st = e.textContent.match(/Steps:\s*(\d+)\s*\/\s*(\d+)/), left = st ? Math.max(0, st[2] - st[1]) : scSteps(t);
+      scAdd(s, t, 1, left); s.sig += t + ':' + left + ' ';
+    }
+    return s;
+  }
+  function scAdd(s, t, n, steps) { const h = Math.max(0, (s.held[t] || 0) + n), l = h ? Math.max(0, (s.left[t] || 0) + steps) : 0; s.n += h - (s.held[t] || 0); s.steps += l - (s.left[t] || 0); s.held[t] = h; s.left[t] = l; }
+  const scSave = () => { bank.scr = { held: scrolls.held, left: scrolls.left, n: scrolls.n, steps: scrolls.steps, t: Date.now() }; store.saveBank(); };
+  function scCap() { const seen = scrolls ? Math.max(1, ...Object.values(scrolls.held)) : 1; return Math.max(seen, 1 + Object.keys(owned).filter(i => /^enchanted_lens_/.test(i)).length); }
+  const scStats = () => { track.route = track.route || { endBank: { y: 0, n: 0 }, procBank: { y: 0, n: 0 }, log: [] }; return track.route.sc || (track.route.sc = { bard: {}, disc: { n: 0, steps: 0, fin: 0 } }); };
+  function bardRate(t) { const p = scPrior(t), b = scStats().bard[t]; return b ? (b.got + p * 300) / (b.n + 300) : p; }
+  function stepRate() { const l = clamp((lastSkills && lastSkills.discover && lastSkills.discover.lvl) || 1, 1, 99), p = 0.02 + (l - 1) / 98 * 0.08, d = scStats().disc; return d ? (d.steps + p * 200) / (d.n + 200) : p; }
+  // The game shows a banner for every scroll found, step done and chest earned, and keeps it up for 2+ seconds. The bank
+  // is only redrawn while it's open, so it is used to correct the number held, not to count.
+  function scBanner(el) {
+    const c = String(el.className), kind = /^celeb-scroll-complete\b/.test(c) ? 'fin' : /^celeb-scroll-step\b/.test(c) ? 'step' : /^celeb-scroll\b/.test(c) ? 'got' : ''; if (!kind) return;
+    const im = el.querySelector('img'), m = im && (im.getAttribute('src') || '').match(/_t(\d+)\./); if (!m) return;
+    const t = Number(m[1]), pr = el.textContent.match(/(\d+)\s*\/\s*(\d+)/), all = Number((el.textContent.match(/(\d+)\s+steps?\b/) || [])[1]) || scSteps(t), now = Date.now(), st = scStats(), v = scPrev ? scPrev.v : '';
+    if (!scrolls) scrolls = { held: {}, left: {}, n: 0, steps: 0 };
+    const recent = r => r && (r.v === v) ? r : null, r = recent(sess.task) || track.tasks.find(x => x.v === v && now - x.t < 15000);
+    if (kind === 'got') { scAdd(scrolls, t, 1, all); if (v === 'bard') { const b = st.bard[scPrev.tier] || (st.bard[scPrev.tier] = { n: 0, got: 0 }); b.got++; if (r) r.sg = (r.sg || 0) + 1; } }
+    // the last step may come as its own banner or only as the chest
+    if (kind === 'step' || (kind === 'fin' && !(scBanner.last && scBanner.last.t === t && now - scBanner.last.at < 15000))) { scAdd(scrolls, t, 0, -1); if (v === 'discover') { st.disc.steps++; if (r) r.ss = (r.ss || 0) + 1; } }
+    if (kind === 'step' && pr && pr[1] === pr[2]) scBanner.last = { t, at: now };
+    if (kind === 'fin') { scBanner.last = null; scAdd(scrolls, t, -1, 0); if (v === 'discover') { st.disc.fin++; if (r) { r.sf = (r.sf || 0) + 1; r.ss = r.ss || 0; } } }
+    scSave(); store.saveTrack(); lastQueueSig = '';
+  }
+  new MutationObserver(ms => { for (const m of ms) for (const e of m.addedNodes) if (e.nodeType === 1 && /^celeb-scroll/.test(String(e.className))) { try { scBanner(e); } catch (x) { /* ignore */ } } }).observe(document.documentElement, { childList: true, subtree: true });
+  function trackScrolls(q) {
+    const dom = readScrolls(), cur = q.current && parseName(q.current.name), done = q.current ? num(q.current.qtyNow || '') : NaN, pv = scPrev;
+    if (!scrolls && bank.scr && Date.now() - bank.scr.t < 7 * 864e5) scrolls = { held: { ...bank.scr.held }, left: { ...bank.scr.left }, n: bank.scr.n, steps: bank.scr.steps };
+    if (dom && (!scrolls || dom.vis || (scDom !== '' && dom.sig + '|' !== scDom))) { const ch = !scrolls || dom.n !== scrolls.n || dom.steps !== scrolls.steps; scrolls = { held: dom.held, left: dom.left, n: dom.n, steps: dom.steps }; if (ch) { scSave(); lastQueueSig = ''; } }
+    if (dom) scDom = dom.sig + '|';
+    scPrev = cur && Number.isFinite(done) ? { v: cur.verb, tier: cur.tier || 0, name: q.current.name, qty: cur.qty, done } : null;
+    if (!pv || !(pv.v === 'bard' || pv.v === 'discover') || (sess.lastGap || 0) > 30) return;
+    // the same task went on, or it has just ended (its last few actions are counted then)
+    const same = scPrev && scPrev.name === pv.name && done >= pv.done, dk = same ? done - pv.done : (pv.qty - pv.done <= 10 ? pv.qty - pv.done : 0);
+    if (!(dk > 0)) return;
+    const tiers = [...Array(scTop(pv.tier) + 1).keys()], st = scStats(), r = same ? sess.task : track.tasks.find(x => x.v === pv.v && Date.now() - x.t < 15000);
+    if (pv.v === 'bard') {
+      const cap2 = scCap(), open = scrolls ? tiers.filter(t => (scrolls.held[t] || 0) < cap2).length / tiers.length : 1;   // a full tier can't give any, so those actions don't count against the rate
+      const b = st.bard[pv.tier] || (st.bard[pv.tier] = { n: 0, got: 0 }); b.n += dk * open; if (r) r.sg = r.sg || 0;
+    } else if (scrolls && tiers.some(t => (scrolls.left[t] || 0) > 0)) { st.disc.n += dk; if (r) r.ss = r.ss || 0; }
+    store.saveTrack();
+  }
+  // what the planner needs: scrolls held and steps left per tier, the limit, and what the running task will still add or use
+  function scPlan(cur) {
+    if (!scrolls) return null;
+    const p = cur && parseName(cur.name), done = cur ? num(cur.qtyNow || '') : NaN;
+    return { held: { ...scrolls.held }, left: { ...scrolls.left }, cap: scCap(), cur: p && (p.verb === 'bard' || p.verb === 'discover') && Number.isFinite(done) ? { skill: p.verb, scT: p.tier || 0, scN: Math.max(0, p.qty - done) * (p.verb === 'bard' ? bardRate(p.tier || 0) : stepRate()) } : null };
+  }
+  function scrollsHtml() {
+    const st = scStats(), per = r => (r > 0 ? Math.round(1 / r) : '—'), row = (a, b) => `<tr><td>${a}</td><td><b>${b}</b></td></tr>`;
+    const bt = Object.entries(st.bard).filter(([, b]) => b.n >= 20).sort((a, b) => b[0] - a[0]), lvT = Math.min(10, Math.floor(((lastSkills && lastSkills.bard && lastSkills.bard.lvl) || 1) / 10));
+    const T = bt.length ? Number(bt[0][0]) : lvT, br = bardRate(T), sr = stepRate(), avg = [...Array(scTop(T) + 1).keys()].reduce((a, t) => a + scSteps(t), 0) / (scTop(T) + 1);
+    const cap2 = scCap(), room = scrolls ? [...Array(scTop(T) + 1).keys()].reduce((a, t) => a + Math.max(0, cap2 - (scrolls.held[t] || 0)), 0) : null, max = cap2 * (scTop(T) + 1);
+    let h = '<div class="sec">Scrolls: Bard and Discover</div>';
+    if (scrolls) h += `<div class="m">You hold <b>${scrolls.n}</b> scroll${scrolls.n === 1 ? '' : 's'} with <b>${scrolls.steps}</b> steps left, room for ${room} more. ${!scrolls.n ? 'Do a <b>Bard</b> task next.' : room < max * 0.25 ? 'Nearly full: do <b>Discover</b> next.' : `That's about ${Math.round(scrolls.steps / sr)} Discover actions' worth.`}</div>`;
+    else h += '<div class="m">Open your bank once so the Coach can count your scrolls.</div>';
+    h += '<table>' + bt.map(([t, b]) => row(`Bard T${t}: actions per scroll (${Math.round(b.n)} measured)`, b.got ? per(b.got / b.n) : 'none yet')).join('') + (bt.length ? '' : row(`Bard T${T}: actions per scroll (game odds)`, per(br)));
+    h += row(st.disc.n >= 20 ? `Discover: actions per step (${Math.round(st.disc.n)} measured)` : 'Discover: actions per step (game odds)', st.disc.n >= 20 ? (st.disc.steps ? per(st.disc.steps / st.disc.n) : 'none yet') : per(sr));
+    if (st.disc.fin >= 3) h += row('Discover: actions per finished scroll', Math.round(st.disc.n / st.disc.fin));
+    h += row('To stay even, for every 100 Bard do', `${Math.round(100 * br * avg / sr)} Discover`) + '</table>';
+    const bn = Object.values(st.bard).reduce((a, x) => a + x.n, 0), bg = Object.values(st.bard).reduce((a, x) => a + x.got, 0);
+    if (bn > 200 && !bg) h += '<div class="status todo" style="font-weight:500">No scrolls seen in ' + Math.round(bn) + ' Bard actions. Check that Scroll Drops, Scroll Steps and Scroll Completions are on in the game\'s notification settings: the Coach counts those banners.</div>';
+    const last = track.tasks.filter(r => r.sg !== undefined || r.ss !== undefined).slice(0, 4);
+    if (last.length) h += last.map(r => `<div class="m">${r.n} ${esc(r.w)}: ${r.v === 'bard' ? `${r.sg} scroll${r.sg === 1 ? '' : 's'}${r.sg ? `, 1 per ${Math.round(r.n / r.sg)}` : ''}` : `${r.ss} step${r.ss === 1 ? '' : 's'}, ${r.sf || 0} finished`}</div>`).join('');
     return h;
   }
 
@@ -3604,7 +3942,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         <label>Phone: queue out of order</label><input type="checkbox" id="pfx" ${cfg.phoneFix !== false ? 'checked' : ''}>
         <label>Phone: queue running low</label><input type="checkbox" id="plq" ${cfg.phoneLow !== false ? 'checked' : ''}>
         <label>Phone: idle</label><input type="checkbox" id="pid" ${cfg.phoneIdle !== false ? 'checked' : ''}>
-        <label>Phone: lucky task</label><input type="checkbox" id="plk" ${cfg.phoneLucky ? 'checked' : ''}>
+        <label>Phone: new lucky task${cfg.luckyMinTier > 0 ? ` (T${cfg.luckyMinTier} and up)` : ''}</label><input type="checkbox" id="plk" ${cfg.phoneLuck !== false ? 'checked' : ''}>
+        <label>Phone: lucky Slay in the next 3 rows (Extender reminder)</label><input type="checkbox" id="pex" ${cfg.phoneExt !== false ? 'checked' : ''}>
+        <label>Phone: new item for your collection</label><input type="checkbox" id="pdr" ${cfg.phoneDrop !== false ? 'checked' : ''}>
         <label><button class="btn" id="pgen">Make topic</button></label><button class="btn" id="ptest">Send test alert</button>
       </div>`;
     }
@@ -3640,9 +3980,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       bind('pfx', 'phoneFix', el => el.checked);
       bind('plq', 'phoneLow', el => el.checked);
       bind('pid', 'phoneIdle', el => el.checked);
-      bind('plk', 'phoneLucky', el => el.checked);
+      bind('plk', 'phoneLuck', el => el.checked);
+      bind('pex', 'phoneExt', el => el.checked);
+      bind('pdr', 'phoneDrop', el => el.checked);
       $('pgen').addEventListener('click', () => { if (!cfg.phoneTopic) { cfg.phoneTopic = 'swcoach-' + Math.random().toString(36).slice(2, 8) + Math.random().toString(36).slice(2, 8); store.save(); } render(true); flash(`Topic: ${cfg.phoneTopic} — subscribe to it in the ntfy app, then Send test alert.`); });
-      $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text when your queue needs fixing, runs low, or you go idle.'); });
+      $('ptest').addEventListener('click', () => { if (!phoneOn()) { flash('Set an ntfy topic (Make topic) or a Discord webhook first.'); return; } lastPhone.test = 0; phonePush('test', 'Test alert', 'Phone alerts work. You\'ll get a text for new items, lucky tasks, and when your queue needs fixing, runs low, or you go idle.'); });
       $('hm').addEventListener('change', () => { const v = $('hm').value; cfg.showHud = v !== 'off'; if (v !== 'off') cfg.hudMode = v; cfg.hudPos = null; store.save(); drawHud(); });
     }
   }
@@ -3855,6 +4197,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       if (now - tipSeen.get(el) > 4000) return;          // stayed up: a panel you opened, not a hover pop-up
       out.push(r); tipHiders.push(String(el.className).slice(0, 40));
     });
+    const dp = cfg.hideOnApps === false ? null : document.getElementById('dashboard-panel'), dr = dp && dp.getBoundingClientRect();   // 2.3
+    if (dr && dr.width > 8 && dr.height > 8 && getComputedStyle(dp).visibility !== 'hidden') { out.push(dr); tipHiders.push('dashboard'); }
     return out;
   }
   setInterval(() => { try { applyTipHide(); } catch (e) { /* ignore */ } }, 1000);   // so a panel stops hiding the overlay after 4 s
@@ -3865,6 +4209,20 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     for (const el of ov.children) el.classList.toggle('tth', hit(el));
     h.classList.toggle('tth', hit(h));
   }
+  // 2.3: any app on the game's left-hand menu (Bank, Quests, Mobs, Collections, Settings...) opens in one window. While it's
+  // open the Coach gets out of the way; it comes back when you close it. Watching that window's style makes both instant.
+  // The Dashboard is a small panel you can keep open while playing, so only what it covers is hidden (see visibleTips).
+  let appEl = null, appObs = null;
+  function checkApp() {
+    if (!appEl || !appEl.isConnected) {
+      appEl = document.querySelector('.modal-overlay'); if (appObs) appObs.disconnect(); appObs = null;
+      if (appEl) { appObs = new MutationObserver(checkApp); appObs.observe(appEl, { attributes: true, attributeFilter: ['style', 'class'] }); }
+    }
+    const open = cfg.hideOnApps !== false && !!appEl && getComputedStyle(appEl).display !== 'none' && getComputedStyle(appEl).visibility !== 'hidden';
+    host.classList.toggle('appopen', open);
+    host.classList.toggle('appall', open && cfg.hidePanelOnApps !== false);
+  }
+  setInterval(() => { try { checkApp(); } catch (e) { /* ignore */ } }, 700);
   let tipRaf = 0;
   const schedTips = () => { if (tipRaf) return; tipRaf = requestAnimationFrame(() => { tipRaf = 0; try { applyTipHide(); } catch (er) { /* ignore */ } }); };
   ['mouseover', 'mouseout', 'scroll', 'wheel'].forEach(t => document.addEventListener(t, () => { schedTips(); setTimeout(schedTips, 150); setTimeout(schedTips, 450); }, { capture: true, passive: true }));
@@ -4046,6 +4404,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (!msg) return;
       if (msg.type === 'swc-getplan') { reply(planSummary()); return; }
+      if (msg.type === 'swc-newver') { upNew = String(msg.v); flash('Coach ' + upNew + ' is ready. Refresh the game (F5) to use it.'); return; }
       if (msg.type === 'swc-reset') { resetPanel(); reply({ ok: true }); return; }
       if (msg.type === 'swc-show') { cfg.collapsed = false; cfg.tab = 'plan'; store.save(); render(true); flash('Follow the numbered badges on your queue: 1 = next.'); host.animate([{ transform: 'scale(1.04)' }, { transform: 'scale(1)' }], { duration: 400, iterations: 2 }); }
     });
@@ -4059,6 +4418,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     try { trackCredits(q); } catch (e) { /* ignore */ }
     try { checkGoals(skills); inferQuests(q); } catch (e) { /* ignore */ }
     try { noteRecs(); trackResults(q); } catch (e) { /* ignore */ }
+    try { trackScrolls(q); } catch (e) { /* ignore */ }
     try { checkFix(); } catch (e) { /* ignore */ }
     try { setTitle(); } catch (e) { /* ignore */ }
   }
@@ -4087,7 +4447,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         if (p && p.verb === 'kill') { const key = p.what.toLowerCase(), v = o.col.have + '/' + o.col.total; if (colCounts[key] !== v) { if (sess.away && sess.away.open && colCounts[key] && Number(v.split('/')[0]) > Number(colCounts[key].split('/')[0])) sess.away.col.push(`${p.what} ${colCounts[key]} → ${v}`); colCounts[key] = v; cc = true; } if (o.col.rolls && colRolls[key] !== o.col.rolls) { colRolls[key] = o.col.rolls; cc = true; } }
       });
       if (cc) store.saveCol();
-      scanChat(); scanCollectionWindow(); scanTaskCollections();
+      scanNewItems(); scanChat(); scanCollectionWindow(); scanTaskCollections();
     } catch (e) { /* ignore */ }
     if (q.slots.length && !q.current && !sess.raidingNow) {
       sess.idleSince = sess.idleSince || Date.now();
@@ -4129,7 +4489,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => m.kills >= 10).map(([n, m]) => [n, Math.round(m.secs / m.kills)]));
     const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quests || []).map(e => e.k + e.n + (e.future ? 'f' : '')).join(',') + (o.col ? o.col.have : '')).join('')).sort(), start.name, JSON.stringify(questPtrFor(q)), lvSig, mobSig,
       cfg.questFocus || '', cfg.questFocusBoost,
-      cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
+      cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, scrolls ? JSON.stringify(scrolls.held) : '', cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
       (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
     if (sig !== lastQueueSig) {
       const prevRows = lastQueueSig ? JSON.parse(lastQueueSig)[0] : null;
@@ -4159,15 +4519,25 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const park = parkPlan(allSlots, questPtr, q.current);
       lastPark = park;
       const slots = park.run;
+      const stepsIn = new Set(slots.flatMap(sl => sl.flatMap(x => (x.qs || []).map(e => e.k + '#' + e.n))));
+      const stepCounts = e => {
+        if (e.off) return false; const c = questPtr[e.k]; if (c === undefined) return !e.future; if (e.n < c) return false;
+        for (let i = c; i < e.n; i++) if (!stepsIn.has(e.k + '#' + i)) return false; return true;
+      };
       const mkPlanSlots = () => slots.map(sl => {
         const want = sl[0] && (cfg.locks || {})[sl[0].rowSig]; const pick = want && sl.find(x => optKey(x.src) === want);
         if (pick) return [pick];
         const al = sl.filter(x => x.autoLucky).sort((a, b) => b.wxp - a.wxp)[0];   // 1.17: always take a lucky task near your best tier
-        return al ? [al] : sl;
+        if (al) return [al];
+        // 2.1.1: a task worth nothing (a monster 10+ levels under you, no food, combat off) could win a row just because it's
+        // short: less time in the queue, so a higher average. Leave those out whenever the row has something worth doing.
+        const keepQ = x => (x.qs || []).some(stepCounts);   // the step you're on, or one that follows on in this queue
+        const worth = sl.filter(x => !x.low || keepQ(x));
+        return dropPoor(worth.length && worth.some(x => !x.low) ? worth : sl, slots, travel, sim.food, keepQ);
       });
-      const planSlots = mkPlanSlots();
       const sim = buildSim(q, slots, skills, travel);
-      const pcfg = { slayWeight: cfg.slayWeight, keepFlaggedPct: cfg.keepFlaggedPct, hasScroll, scrollCount, questPtr, discoverNeedsScroll: cfg.discoverNeedsScroll !== false, stock: sim.stock, food: sim.food };
+      const planSlots = mkPlanSlots();
+      const pcfg = { slayWeight: cfg.slayWeight, keepFlaggedPct: cfg.keepFlaggedPct, hasScroll, scrollCount, scr: scPlan(q.current), questPtr, discoverNeedsScroll: cfg.discoverNeedsScroll !== false, stock: sim.stock, food: sim.food };
       const r = P.plan(planSlots, start, travel, pcfg);
       lastSlots = slots;
       lastPlan = r ? { ...r, travel, start, vigor, pcfg } : null;
@@ -4178,7 +4548,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         runRerollAdvisor(slots, start, travel, lastPlan);
         runRerollEV(slots, planSlots, start, travel, lastPlan, pcfg);
         slots.forEach(s => s.forEach(o => {
-          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`, 'lucky');
+          if (o.lucky) alertOnce('lucky|' + o.label, 'Lucky task', `${o.label} @ ${o.node.name} (position ${o.slotNo})`);
           if (o.quest) alertOnce('quest|' + o.label + '|' + o.qk + o.qn, 'Quest step ready', `${questText(o)}: ${o.label}`);
         }));
         const newRows = JSON.parse(sig)[0];
@@ -4198,6 +4568,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       }
       q.slots.forEach(s => s.forEach(o => { if (o.selected && o.mat && o.mat.color) alertOnce('mat|' + o.name + '|' + o.mat.text, 'Low materials', `${o.name}: ${o.mat.text}`); }));
     }
+    try { if (lastPlan && q.slots.length) checkLucky(lastSlots, checkExtender(q)); } catch (e) { /* ignore */ }
     afterTick(q, skills);
     render();
     try { drawHud(); } catch (e) { /* ignore */ }
@@ -4234,6 +4605,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     peers = (await store.load('swPeers')) || {};
     devId = await store.load('swDev'); if (!devId) { devId = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); set({ swDev: devId }); }
     syncCfgT = await store.load('swSyncCfgT'); if (syncCfgT === undefined || syncCfgT === null) { syncCfgT = hadCfg ? 1 : 0; set({ swSyncCfgT: syncCfgT }); }
+    luckySeen = (await store.load('swLucky')) || {}; extSeen = (await store.load('swExt')) || {};
     owned = (await store.load('swOwned')) || {}; colOff = (await store.load('swColOff')) || {}; tipLog = (await store.load('swTips')) || [];
     cloud = { ...cloud, ...((await store.load('swCloud')) || {}) }; cfgSig = JSON.stringify(sharedCfg());
     computeCalib();
@@ -4273,6 +4645,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     // 1.21: Chrome sync — pull now, then whenever another computer pushes
     pullSync();
     try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync' && ch.swSyncN !== undefined || (area === 'sync' && Object.keys(ch).some(k2 => k2.startsWith('swSync')))) { clearTimeout(pullSync._t); pullSync._t = setTimeout(pullSync, 1500); } }); } catch (e) { /* ignore */ }
+    try { chrome.runtime.sendMessage({ type: 'swc-alive', v: chrome.runtime.getManifest().version }); } catch (e) { /* ignore */ }
+    askUpdates(); setInterval(askUpdates2, 30 * 60e3);
     try { chrome.runtime.sendMessage({ type: 'swc-checkupdate' }); } catch (e) { /* ignore */ }   // 1.18: newer files in the folder? reload
     // 1.20: picking 1st / 2nd / 3rd in the game's own queue IS the pick — no need to tap it again on the overlay.
     // Only listens (passive); the click still goes to the game untouched.

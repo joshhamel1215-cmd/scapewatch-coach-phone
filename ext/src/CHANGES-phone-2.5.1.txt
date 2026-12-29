@@ -1,0 +1,7 @@
+PHONE COACH 2.5.1 (2026-12-29). Phone build only (coach.js); the computers' ext/ build isn't changed.
+- Phone catches up with the computers' 2.2-2.5: scrolls by tier, same-spot Slay order, weaknesses, style-aware gear advice, necklaces,
+  Mastery trial, hiding while a game window is open. Merged with phone 2.1.1's quest steps in order (kept).
+- Stats > Sync: Paste buttons for the repo and the key. If the browser won't share the clipboard, its own box opens to paste into.
+  The key box is a plain box shown as dots (phone keyboards hide clipboard suggestions in password boxes). Spaces and line breaks
+  in a pasted key are dropped.
+- Readable source: coach.full.js. Tests: ext/src/tests/paste.js, phone.js, quests.js (run each with coach.js).
