@@ -1,0 +1,9 @@
+SCAPEWATCH COACH 2.7.0 (2026-12-30), computers and phone
+- Lucky tasks are kept apart. Monsters: mobStats[x].lk holds the lucky kills, the normal numbers stay normal (splitLucky() moves
+  the logged lucky Slay tasks over once per device). Skilling: calib.lucky has its own time and XP factors. Before, a lucky task
+  raised the normal numbers of that monster or tier, and lucky skilling was rated at about a third of its real XP/hr.
+- XP/hr rates, level times, reports and tables leave lucky tasks out (stdRate(), skillRows()); the XP tab shows them on a line.
+- One-time XP (sess.extra): XP the running task can't have earned (Alms donations, crafting, quests, lamps, barter panel) no
+  longer counts in XP/hr, task or monster numbers. The same skill as the task: only a jump over 4x what the units explain.
+- Correction factors lean toward your average over all skills instead of toward x1.00.
+- Test: tests/lucky.js.

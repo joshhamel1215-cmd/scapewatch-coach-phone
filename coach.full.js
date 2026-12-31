@@ -60,7 +60,7 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '2.6.0-phone' }),
+      getManifest: () => ({ version: '2.7.0-phone' }),
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         if (msg && msg.type === 'swc-cloud') { swcCloud(msg).then(r => cb && cb(r)); return; }
@@ -700,11 +700,28 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   const cloneJ = x => JSON.parse(JSON.stringify(x || {}));
   // this computer's own counts = everything minus what was merged in from other computers
+  // 2.7: lucky kills pay about double, so each monster keeps them in its own .lk pile and the normal numbers stay normal.
+  const allKills = m => (m ? (m.kills || 0) + ((m.lk && m.lk.kills) || 0) : 0);
+  // Once per device: take the lucky Slay tasks this device logged earlier out of the normal numbers. Only this device's own
+  // tasks (no _d) and never more than it counted itself; the other devices do their own and send the result along.
+  function splitLucky() {
+    if (track.lkSplit) return;
+    track.lkSplit = 1; const own = ownCounts().mobs;
+    for (const r of track.tasks) {
+      if (r.v !== 'kill' || !r.lk || r._d) continue;
+      const key = String(r.w || '').toLowerCase(), m = mobStats[key], o = own[key]; if (!m || !o) continue;
+      const tot = (o.slay || 0) + (o.combat || 0), n = Math.min(r.n, o.kills || 0), sec = Math.min(r.act, o.secs || 0), f = tot > 0 ? Math.min(1, r.xp / tot) : 0;
+      if (!(n > 0)) continue;
+      const L = m.lk || (m.lk = { kills: 0, secs: 0, slay: 0, combat: 0 }), mv = { kills: n, secs: sec, slay: (o.slay || 0) * f, combat: (o.combat || 0) * f };
+      for (const [k2, v] of Object.entries(mv)) { m[k2] = Math.max(0, (m[k2] || 0) - v); o[k2] = Math.max(0, (o[k2] || 0) - v); L[k2] = (L[k2] || 0) + v; }
+    }
+    set({ swMobs: mobStats }); store.saveTrack(); cst.dirty = true;   // not saveSession(): the session isn't loaded yet
+  }
   function ownCounts() {
     const mobs = cloneJ(mobStats), fd = cloneJ(food);
     const rt = cloneJ({ endBank: (track.route || {}).endBank || {}, procBank: (track.route || {}).procBank || {}, sc: (track.route || {}).sc || {} });
     for (const p of Object.values(peers)) { addTree(mobs, p.mobs, -1); addTree(fd, p.food, -1); addTree(rt, p.route, -1); }
-    for (const [k2, m] of Object.entries(mobs)) if (!m || !m.kills) delete mobs[k2];
+    for (const [k2, m] of Object.entries(mobs)) if (!allKills(m)) delete mobs[k2];
     return { mobs, food: fd, route: rt };
   }
   function mergeList(mine, theirs, key, cap, newestFirst, from) {
@@ -722,7 +739,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     track.route = track.route || { endBank: { y: 0, n: 0 }, procBank: { y: 0, n: 0 }, log: [] };
     addTree(mobStats, old.mobs, -1); addTree(food, old.food, -1); addTree(track.route, old.route, -1);
     addTree(mobStats, theirs.mobs, 1); addTree(food, theirs.food, 1); addTree(track.route, theirs.route, 1);
-    for (const [k2, m] of Object.entries(mobStats)) if (!m || !m.kills) delete mobStats[k2];
+    for (const [k2, m] of Object.entries(mobStats)) if (!allKills(m)) delete mobStats[k2];
     peers[from] = { mobs: cloneJ(theirs.mobs), food: cloneJ(theirs.food), route: cloneJ(theirs.route), t: Date.now(), saved: d.saved || null };
     const kills = sum(Object.values(theirs.mobs || {}).map(m => m.kills || 0)) - sum(Object.values(old.mobs || {}).map(m => m.kills || 0));
     if (kills) rep2.push(`${kills > 0 ? '+' : ''}${kills} kills`);
@@ -1347,7 +1364,20 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const isFocus = s => (cfg.focusSet || []).includes(s);
   const weightOf = s => ((cfg.focusSet || []).length ? (isFocus(s) ? cfg.focusWeight : cfg.nonFocusWeight) : 1) * (s === 'slay' ? cfg.slayWeight : 1) * (cfg.unlockNudge !== false && nearUnlock.has(s) ? 1.1 : 1);
   // per-kill numbers: measured from your own fights once there are 10+ kills, otherwise estimated from the game data
-  function mobRates(name) {
+  const LK_SLAY = 2, LK_COMBAT = 1.35;   // 2x Slay XP, 2x XP in the combat skill you train (about a third of a kill's combat XP)
+  function mobRates(name, lucky) {
+    const r = mobRates0(name), L = (mobStats[name.toLowerCase()] || {}).lk, seen = L && L.kills >= 10 && L.secs > 0;
+    const a = seen ? { slay: L.slay / L.kills, combat: L.combat / L.kills, secs: L.secs / L.kills } : null;
+    if (lucky) {
+      const slay = r.slayPerKill * LK_SLAY, combat = r.xpPerKill * LK_COMBAT;
+      // your own lucky kills count, unless they're far off what the normal ones say (The Extender/Reducer or a sleeping tab skews the kill count)
+      const fair = a && (!r.measured || ((a.slay + a.combat) / (slay + combat) > 0.6 && (a.slay + a.combat) / (slay + combat) < 1.8));
+      return fair ? { ...r, secPerKill: a.secs, xpPerKill: a.combat, slayPerKill: a.slay } : { ...r, xpPerKill: combat, slayPerKill: slay };
+    }
+    // only fought on lucky tasks so far: turn those back into normal kills
+    return !r.measured && a && a.secs > 1 ? { ...r, secPerKill: a.secs, xpPerKill: a.combat / LK_COMBAT, slayPerKill: a.slay / LK_SLAY, measured: true } : r;
+  }
+  function mobRates0(name) {
     const mb = DATA.mob[name.toLowerCase()] || { life: 20, slay: 8, node: name, rare: [] };
     const st = mobStats[name.toLowerCase()];
     if (st && st.kills >= 10 && st.secs > 0) return { mb, secPerKill: st.secs / st.kills, xpPerKill: st.combat / st.kills, slayPerKill: st.slay / st.kills || mb.slay, measured: true };
@@ -1378,12 +1408,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     let xpFull = null, matIn = null, matOut = null, matHave = null, foodUse = null, foodOut = 0, cf = null, exact = false, tierN = null;
     const bf = bankFoodTotal(), foodLow = bf !== null && bf < cfg.foodMin;
     if (p.verb === 'kill') {
-      const r = mobRates(p.what);
+      const r = mobRates(p.what, o.lucky);
       node = P.findNode(WORLD, r.mb.node) || P.findNode(WORLD, p.what);
       secs = p.qty * r.secPerKill; perUnit = r.secPerKill;
       xp = p.qty * r.xpPerKill;
       slay = p.qty * r.slayPerKill;
-      if (o.lucky) { slay *= 2; xp *= 1.35; }   // 2.1: 2x Slay XP, 2x XP in the combat skill you train (about a third of the kill's combat XP)
       const fpk = foodPerKill(p.what); if (fpk !== null) foodUse = p.qty * fpk;
       const myS = levels.slay && levels.slay.lvl;
       if (cfg.combat === false) { low = true; note = 'Combat is off (⚔ on the Plan tab)'; }
@@ -1421,7 +1450,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       secs = p.qty * t; perUnit = t;
       xp = p.qty * (sr * a.xp + (1 - sr) * a.fail) * (o.lucky ? 2 : 1);
       // 1.15: correct for your real speed and XP (measured on finished tasks of this skill / tier)
-      cf = raw ? null : calibFor(skill, tier);
+      cf = raw ? null : calibFor(skill, tier, o.lucky);
       if (cf) { secs *= cf.t; perUnit *= cf.t; xp *= cf.x; }
       xpFull = xp;
       if (known && PAIR[skill] && known.input) matIn = { id: known.input, per: known.inQty || 1, need: p.qty * (known.inQty || 1) };
@@ -1444,10 +1473,10 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const known = p.verb === 'kill' && Object.values(mobStats).filter(s2 => s2 && s2.kills >= 10 && s2.secs > 0).length >= 3;   // 2.1.2: your own fight times beat the game's estimate, which runs well over what you really need
       const g = known ? null : dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`], gf = known ? null : gameF[p.verb];
       if (g && g.secs > 0 && secs > 0) { const f = g.secs / secs; secs = g.secs; perUnit *= f; gameUsed = 'game'; }
-      else if (gf && gf.t) { secs *= gf.t; perUnit *= gf.t; gameUsed = 'skill'; }
+      else if (gf && gf.t && !o.lucky) { secs *= gf.t; perUnit *= gf.t; gameUsed = 'skill'; }
       if (p.verb !== 'kill') {
         if (g && g.xp > 0 && xp > 0) { const f = g.xp / xp; xp = g.xp; if (xpFull) xpFull *= f; gameUsed = 'game'; }
-        else if (gf && gf.x) { xp *= gf.x; if (xpFull) xpFull *= gf.x; }
+        else if (gf && gf.x && !o.lucky) { xp *= gf.x; if (xpFull) xpFull *= gf.x; }
       }
     }
     // the game's own Dashboard numbers for this task (exact XP incl. all bonuses; kills show Slay XP), when seen
@@ -1663,7 +1692,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const levels = Object.entries(sess.lvlNow).filter(([s, l]) => sess.lvl0[s] && l > sess.lvl0[s]).map(([s, l]) => ({ s, from: sess.lvl0[s], to: l }));
     const top = Object.entries(sess.gained).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, g]) => ({ s, g: Math.round(g) }));
     log.unshift({ start: sess.started, end: sess.lastSeen, active: Math.round(sum(sess.active)), walking: Math.round(sess.walkSecs), idle: Math.round(sess.idleSecs),
-      xp: Math.round(sum(sess.gained)), levels, top, cred: { e: sess.credEarned || 0, s: sess.credSpent || 0 }, snap: snapKey(), away: sess.away ? Math.round(sum(sess.away.xp)) : 0 });
+      xp: Math.round(sum(sess.gained)), levels, top, cred: { e: sess.credEarned || 0, s: sess.credSpent || 0 }, snap: snapKey(), away: sess.away ? Math.round(sum(sess.away.xp)) : 0, lk: lkSum(), ex: Math.round(sum(sess.extra || {})) });
     log = log.slice(0, 60); store.saveLog();
   }
   function trackXP(q, skills, status) {
@@ -1685,8 +1714,19 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (!raiding && sess.raid && sess.raid.until <= now) { sess.lastRaid = { s: sess.raid.s, xp: sess.raid.xp, secs: sess.raid.secs, end: sess.raid.until - 150000 }; sess.raid = null; }
     const active = !awayTick && (raiding || (!!cur && !status.walking && now - sess.lastProgT < 90000));
     sess.tickGain = {}; sess.lastDt = active ? dt : 0;
+    // 2.7: lucky time and XP are also added up on their own, so the rates can leave them out. XP the running task can't have
+    // earned (Alms donations, crafting, quest rewards, lamps, barter panel) goes to sess.extra and never into XP/hr.
+    const lkTask = !raiding && !!(cur && q.current.lucky), LK = sess.lk || (sess.lk = { gained: {}, active: {} }), EX = sess.extra || (sess.extra = {});
+    // the last look's task counts too: its final XP can arrive just after the next one has started
+    const by = (v, s) => !!v && (v === 'kill' ? s === 'slay' || COMBAT.includes(s) : s === v), was = sess.verb0, earns = s => s === 'luck' || (raiding && RAID_SK.includes(s)) || by(cur && cur.verb, s) || by(was, s);
+    sess.verb0 = cur ? cur.verb : null;
+    const lump = (s, d) => {   // the task's own skill jumped far more than the units done since the last look explain
+      const r = sess.task, at = cur && num(q.current.qtyNow || ''); if (raiding || !cur || s !== cur.verb || !r || r.name !== q.current.name || !(r.xu > 0) || !(at >= r.last)) return 0;
+      const du = at - r.last, per = r.last > r.p0 && r.xp > 0 ? r.xp / (r.last - r.p0) : r.xu * 1.5;
+      return d > 4 * r.xu * (du + 2) ? Math.max(0, d - Math.round(per * du)) : 0;
+    };
     if (awayTick) { /* time away isn't counted as working, walking or idle */ } else if (raiding) { sess.active[sess.raid.s] = (sess.active[sess.raid.s] || 0) + dt; sess.raid.secs += dt; }
-    else if (active) { const b = cur.verb === 'kill' ? 'slay' : cur.verb; sess.active[b] = (sess.active[b] || 0) + dt; }
+    else if (active) { const b = cur.verb === 'kill' ? 'slay' : cur.verb; sess.active[b] = (sess.active[b] || 0) + dt; if (lkTask) LK.active[b] = (LK.active[b] || 0) + dt; }
     else if (status.walking) sess.walkSecs += dt; else sess.idleSecs += dt;
     let slayD = 0, combatD = 0;
     // Right after the page (re)loads the game briefly shows placeholder skills (level 1, 0 XP) before your real
@@ -1706,10 +1746,12 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       if (!(s in sess.lvl0)) sess.lvl0[s] = v.lvl;
       sess.lvlNow[s] = v.lvl;
       if (!before || before.xp === null) continue;
-      const d = v.xp - before.xp;   // the tooltip shows TOTAL XP (e.g. 49,359 / 50,848), so a level-up needs no adjustment
+      let d = v.xp - before.xp;   // the tooltip shows TOTAL XP (e.g. 49,359 / 50,848), so a level-up needs no adjustment
       if (awayTick) { if (d > 0 && v.lvl >= before.lvl && d < 5e7) addAway(s, d, before.lvl, v.lvl, now - gap * 1000); continue; }
       if (v.lvl < before.lvl || v.lvl - before.lvl > 1 || d > 25000) continue;  // a jump like that is a reload/resync, not real XP
+      if (d > 0) { const x = earns(s) ? (active ? lump(s, d) : 0) : d; if (x) { EX[s] = (EX[s] || 0) + x; d -= x; } }
       if (d > 0 && active) {
+        if (lkTask) LK.gained[s] = (LK.gained[s] || 0) + d;
         sess.gained[s] = (sess.gained[s] || 0) + d; sess.tickGain[s] = d;
         if (raiding && RAID_SK.includes(s)) sess.raid.xp += d;
         if (s === 'slay') slayD += d; else if (COMBAT.includes(s)) combatD += d;
@@ -1722,10 +1764,11 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     if (awayTick) sess.killRef = null;
     else if (cur && cur.verb === 'kill' && !raiding) {
       const key = cur.what.toLowerCase(), done = num(q.current.qtyNow || '');
-      const st = mobStats[key] || (mobStats[key] = { name: cur.what, kills: 0, secs: 0, slay: 0, combat: 0 });
-      if (sess.killRef && sess.killRef.name === q.current.name && Number.isFinite(done) && done >= sess.killRef.done) st.kills += done - sess.killRef.done;
+      const ms = mobStats[key] || (mobStats[key] = { name: cur.what, kills: 0, secs: 0, slay: 0, combat: 0 });
+      const st = lkTask ? ms.lk || (ms.lk = { kills: 0, secs: 0, slay: 0, combat: 0 }) : ms;
+      if (sess.killRef && sess.killRef.name === q.current.name && !!sess.killRef.lk === lkTask && Number.isFinite(done) && done >= sess.killRef.done) st.kills += done - sess.killRef.done;
       if (active && warm) { st.secs += dt; st.slay += slayD; st.combat += combatD; }
-      sess.killRef = { name: q.current.name, done };
+      sess.killRef = { name: q.current.name, done, lk: lkTask };
     } else sess.killRef = null;
     // current task timing (for the HUD)
     if (q.current) {
@@ -1780,15 +1823,19 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       ${a.cred ? `<div class="m">Reroll credits: ${a.cred > 0 ? '+' : ''}${a.cred}</div>` : ''}
       <div class="alt">Away XP isn't mixed into your XP/hr rates, since there's no way to tell walking from working while nobody was watching.</div></div>`;
   }
+  // 2.7: XP/hr from normal tasks once there are 5+ minutes of them (e = a session: active, xp, lk {a: secs, x: XP})
+  const lkSum = () => ({ a: Math.round(sum((sess.lk || {}).active || {})), x: Math.round(sum((sess.lk || {}).gained || {})) });
+  const stdRate = e => { const L = e.lk || { a: 0, x: 0 }, a = e.active - L.a; return a > 300 && L.a > 0 ? (e.xp - L.x) / a * 3600 : e.xp / Math.max(1, e.active) * 3600; };
   function skillRows(skills) {
     const totalActive = sum(sess.active);
     return Object.entries(sess.gained).filter(([, g]) => g > 0).map(([s, g]) => {
       let t = s === 'luck' ? totalActive : (sess.active[bucketOf(s)] || 0);
       if (t < 30) t = totalActive;
-      const rate = t > 0 ? g / t * 3600 : 0;
+      const LA = (sess.lk || {}).active || {}, lt = s === 'luck' || !(sess.active[bucketOf(s)] >= 30) ? sum(LA) : LA[bucketOf(s)] || 0, lg = ((sess.lk || {}).gained || {})[s] || 0;
+      const only = lt > 0 && t - lt < 60, rate = t > 0 ? (lt > 0 && !only ? (g - lg) / (t - lt) : g / t) * 3600 : 0;   // without the lucky tasks
       const sk = skills[s];
       const toNext = sk && sk.xp !== null && XP_TABLE[sk.lvl + 1] ? XP_TABLE[sk.lvl + 1] - sk.xp : null;
-      return { s, g, t, rate, lvl: sk ? sk.lvl : null, lvl0: sess.lvl0[s], toNext, eta: rate > 0 && toNext !== null ? toNext / rate * 3600 : null };
+      return { s, g, t, rate, only, lvl: sk ? sk.lvl : null, lvl0: sess.lvl0[s], toNext, eta: rate > 0 && toNext !== null ? toNext / rate * 3600 : null };
     }).sort((a, b) => b.g - a.g);
   }
 
@@ -1855,9 +1902,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     html += '</table>';
     if (hs) html += `<div class="m">Healed about ${hs.toLocaleString()} HP this session.</div>`;
     const per = Object.entries(food.byMob).map(([mk, f]) => {
-      const st = mobStats[mk]; const n = sum(f); if (!st || st.kills < 5 || !n) return null;
+      const st = mobStats[mk]; const n = sum(f); if (allKills(st) < 5 || !n) return null;
       const top = Object.entries(f).sort((a, b) => b[1] - a[1])[0];
-      return { name: st.name, perKill: n / st.kills, top: nameOf(top[0]) };
+      return { name: st.name, perKill: n / allKills(st), top: nameOf(top[0]) };
     }).filter(Boolean).sort((a, b) => b.perKill - a.perKill);
     if (per.length) html += '<div class="m" style="margin-top:4px"><b style="color:var(--l1)">Food per kill</b> (hungriest first): ' + per.slice(0, 6).map(x => `${esc(x.name)} ${x.perKill.toFixed(2)} (${esc(x.top)})`).join(' · ') + '</div>';
     return html;
@@ -1997,7 +2044,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function actualRate() {
     if (!sess) return null;
     const t = sum(sess.active) + (sess.walkSecs || 0);
-    return t > 600 ? sum(sess.gained) / t * 3600 : null;
+    const L = lkSum(); return t - L.a > 600 ? (sum(sess.gained) - L.x) / (t - L.a) * 3600 : t > 600 ? sum(sess.gained) / t * 3600 : null;
   }
   let actx = null;
   function beep() {
@@ -2776,12 +2823,14 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const skills = lastSkills || {};
     const rows = skillRows(skills);
     const totalActive = sum(sess.active);
-    const totalXP = rows.reduce((a, r) => a + r.g, 0);
+    const totalXP = rows.reduce((a, r) => a + r.g, 0), L7 = lkSum(), ex = Object.entries(sess.extra || {}).filter(([, g]) => g >= 1).sort((a, b) => b[1] - a[1]);
     const state = sess.raidingNow ? `<span class="dot" style="background:#bf5af2"></span>Counting (in a raid: ${cap(sess.raid.s)})` : sess.activeNow ? '<span class="dot" style="background:#4fbf7a"></span>Counting (doing a task)' : sess.walkingNow ? '<span class="dot" style="background:#ffb15c"></span>Paused (walking)' : '<span class="dot" style="background:#6e7896"></span>Paused (idle)';
-    let html = awayHtml() + `<div class="kpi"><div><div class="v">${totalActive > 60 ? Math.round(totalXP / totalActive * 3600).toLocaleString() : '—'}</div><div class="l">XP/hr while working</div></div>
+    let html = awayHtml() + `<div class="kpi"><div><div class="v">${totalActive > 60 ? Math.round(stdRate({ active: totalActive, xp: totalXP, lk: L7 })).toLocaleString() : '—'}</div><div class="l">XP/hr while working</div></div>
       <div><div class="v">${k(totalXP)}</div><div class="l">XP this session</div></div>
       <div><div class="v">${dur(totalActive)}</div><div class="l">working (${dur(sess.walkSecs)} walking)</div></div></div>`;
     html += `<div class="m" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span>${state}</span><button class="btn" id="resetSess">New session</button></div>`;
+    if (L7.a > 0) html += `<div class="m" style="margin-bottom:6px"><b style="color:var(--gold)">Lucky tasks</b>: ${k(L7.x)} XP in ${dur(L7.a)}${L7.a > 60 ? ` (${k(L7.x / L7.a * 3600)}/hr)` : ''}. ${totalActive - L7.a > 300 ? 'Left out of the XP/hr rates.' : 'The rates still include them until you have 5 minutes of normal tasks.'}</div>`;
+    if (ex.length) html += `<div class="m" style="margin-bottom:6px"><b style="color:var(--l1)">One-time XP</b> (donations, crafting, quests, lamps): ${ex.map(([s2, g]) => `${cap(s2)} ${k(g)}`).join(', ')}. Not in XP/hr.</div>`;
     if (!rows.length) return html + '<div class="msg">No XP counted yet. It only counts XP gained while you\'re doing a task — walking time is left out, so rates show your real working speed.</div>';
     html += '<table><tr><th>Skill</th><th>XP gained</th><th>XP/hr</th><th>Lvl</th><th>Next lvl</th></tr>';
     for (const r of rows) {
@@ -2841,8 +2890,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return `<div class="sec">What each monster is weak to</div><table>${head}${near.map(row).join('')}</table><details class="more"><summary>All monsters</summary><table>${head}${rest.map(row).join('')}</table></details><div class="alt">The two attack types it defends worst against, weakest first.${mine ? ` Green = what you're using now (${mine}).` : ''}</div>`;
   }
   function mobsHtml() {
-    const rows = Object.values(mobStats).filter(m => m.kills > 0).sort((a, b) => b.kills - a.kills);
-    let html = pairHtml() + (DATA ? weakHtml() : '') + '<div class="sec">Your fights</div><div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills.</div>';
+    const rows = Object.values(mobStats).filter(m => allKills(m) > 0).flatMap(m => [m.kills > 0 ? m : null, m.lk && m.lk.kills > 0 ? { ...m.lk, name: m.name + ' (lucky)' } : null]).filter(Boolean).sort((a, b) => b.kills - a.kills);
+    let html = pairHtml() + (DATA ? weakHtml() : '') + '<div class="sec">Your fights</div><div class="m" style="margin-bottom:6px">XP per monster, measured from your own fights (only while fighting — walking is left out). Kept across sessions; the planner uses these numbers once a monster has 10+ kills. Lucky kills are kept on their own line.</div>';
     if (!rows.length) return html + '<div class="msg">No kills tracked yet — do a Slay task and they\'ll show up here.</div>' + foodHtml();
     html += '<table><tr><th>Monster</th><th>Kills</th><th>Slay/kill</th><th>XP/kill</th><th>Sec/kill</th><th>XP/hr</th></tr>';
     for (const m of rows) {
@@ -2865,7 +2914,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return E;
   }
   function luckOf(m) { // rolls = the game's own "loot rolls" count for this monster
-    const rolls = colRolls[m.name.toLowerCase()] || (mobStats[m.name.toLowerCase()] || {}).kills || 0;
+    const rolls = colRolls[m.name.toLowerCase()] || allKills(mobStats[m.name.toLowerCase()]);
     const miss = m.drops.filter(d => !col[d.key]);
     return { rolls, miss: miss.map(d => ({ d, x: rolls * d.p, pHad: 1 - Math.pow(1 - d.p, rolls) })) };
   }
@@ -3028,7 +3077,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   function historyChart(now) {
     const pts = [...log].reverse().concat([{ ...now, snap: snapKey(), cur: true }]).filter(e => e.active > 300).slice(-24);
     if (pts.length < 2) return '<div class="m" style="margin-bottom:6px">A chart of your XP/hr per session shows here once you have two sessions with 5+ minutes of work.</div>';
-    const vals = pts.map(e => e.xp / e.active * 3600), max = Math.max(...vals) * 1.1 || 1;
+    const vals = pts.map(stdRate), max = Math.max(...vals) * 1.1 || 1;
     const W = 340, H = 90, bw = W / pts.length;
     const pal = ['#f2c75c', '#8fd0ff', '#c8a6ff', '#7fe0a0'], snaps = [];
     pts.forEach(e => { const s2 = e.snap || 'earlier settings'; if (!snaps.includes(s2)) snaps.push(s2); });
@@ -3049,12 +3098,12 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       const lv = e.levels.length ? e.levels.map(l => `${icon(l.s)}${cap(l.s)} ${l.from}→${l.to}`).join(' · ') : 'no level-ups';
       return `<div class="logc"><div class="t">${title}</div>
         <div class="m">On the game ${dur(e.active + e.walking + e.idle)} · working ${dur(e.active)} · walking ${dur(e.walking)} · idle ${dur(e.idle)}</div>
-        <div class="m">${k(e.xp)} XP${e.active > 60 ? ` · ${k(e.xp / e.active * 3600)} XP/hr working` : ''}${e.away ? ` · +${k(e.away)} XP while away` : ''}</div>
+        <div class="m">${k(e.xp)} XP${e.active > 60 ? ` · ${k(stdRate(e))} XP/hr working${e.lk && e.lk.a > 0 && e.active - e.lk.a > 300 ? ' (lucky left out)' : ''}` : ''}${e.ex ? ` · +${k(e.ex)} one-time XP` : ''}${e.away ? ` · +${k(e.away)} XP while away` : ''}</div>
         <div class="m">Levels: ${lv}</div>
         ${e.cred && (e.cred.e || e.cred.s) ? `<div class="m">Reroll credits: +${e.cred.e} earned, −${e.cred.s} spent</div>` : ''}
         ${e.top && e.top.length ? `<div class="m">Most XP: ${e.top.map(t => `${cap(t.s)} ${k(t.g)}`).join(', ')}</div>` : ''}</div>`;
     };
-    const now = { start: sess.started, end: Date.now(), active: sum(sess.active), walking: sess.walkSecs, idle: sess.idleSecs, xp: sum(sess.gained), away: sess.away ? sum(sess.away.xp) : 0,
+    const now = { start: sess.started, end: Date.now(), active: sum(sess.active), walking: sess.walkSecs, idle: sess.idleSecs, xp: sum(sess.gained), lk: lkSum(), ex: sum(sess.extra || {}), away: sess.away ? sum(sess.away.xp) : 0,
       levels: Object.entries(sess.lvlNow).filter(([s, l]) => sess.lvl0[s] && l > sess.lvl0[s]).map(([s, l]) => ({ s, from: sess.lvl0[s], to: l })),
       top: Object.entries(sess.gained).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, g]) => ({ s, g })) };
     let html = historyChart(now) + entry(now, `Current session · since ${d(sess.started)}`);
@@ -3075,7 +3124,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   }
   function goalRate(s) {
     const row = skillRows(lastSkills || {}).find(r => r.s === s);
-    if (row && row.t > 120 && row.rate > 0) return { rate: row.rate, src: 'your pace this session' };
+    if (row && !row.only && row.t > 120 && row.rate > 0) return { rate: row.rate, src: 'your pace this session' };
     if (s === 'slay') {
       const m = Object.values(mobStats).filter(x => x.kills >= 10 && x.secs > 60).sort((a, b) => b.slay / b.secs - a.slay / a.secs)[0];
       return m ? { rate: m.slay / m.secs * 3600, src: 'your best measured monster' } : null;
@@ -3136,34 +3185,45 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   // correction factors: time and XP, per skill and per skill+tier. Shrunk toward "no change" until there are
   // a few tasks, and capped, so one odd task can't swing the plan.
   function computeCalib() {
-    const by = {}, xm = cfg.exactXp !== false ? 1 : 0;
+    const by = {}, lucky = {}, xm = cfg.exactXp !== false ? 1 : 0;
     for (const r of track.tasks) {
       if (r.v === 'kill' || !r.pu || !r.xu || !r.n) continue;
-      for (const key of [r.s, r.s + '|' + r.tier]) {
+      if (r.lk) { for (const key of ['*', r.s]) { const b = lucky[key] || (lucky[key] = { t: [], x: [] }); b.t.push(r.act / (r.pu * r.n)); if ((r.xm || 0) === xm) b.x.push(r.xp / (r.xu * r.n)); } continue; }   // 2.7
+      for (const key of ['*', r.s, r.s + '|' + r.tier]) {
         const b = by[key] || (by[key] = { n: 0, act: 0, pt: 0, xa: 0, xp: 0, nx: 0 });
         b.n++; b.act += r.act; b.pt += r.pu * r.n;
         if ((r.xm || 0) === xm) { b.xa += r.xp; b.xp += r.xu * r.n; b.nx++; }
       }
     }
     const out = {};
-    for (const [key, b] of Object.entries(by)) {
-      const w = b.n / (b.n + 3), wx = b.nx / (b.nx + 3);
-      out[key] = { n: b.n, rawT: b.act / b.pt, rawX: b.xp > 0 ? b.xa / b.xp : null,
-        t: clamp(1 + w * (b.act / b.pt - 1), 0.4, 2.5), x: b.xp > 0 && b.nx ? clamp(1 + wx * (b.xa / b.xp - 1), 0.4, 2.5) : 1 };
-    }
+    // 2.7: with few tasks a factor leans toward the wider group (tier -> skill -> all your skilling) instead of toward "no
+    // change": tools and bonuses move every skill about the same way, so your overall average is the better guess
+    const lean = (key, up) => {
+      const b = by[key]; if (!b) return;
+      const w = b.n / (b.n + 3), wx = b.nx / (b.nx + 3), rawT = b.act / b.pt, rawX = b.xp > 0 ? b.xa / b.xp : null;
+      out[key] = { n: b.n, rawT, rawX, t: clamp(up.t + w * (rawT - up.t), 0.2, 2.5), x: rawX ? clamp(up.x + wx * (rawX - up.x), 0.4, 2.5) : up.x };
+    };
+    lean('*', { t: 1, x: 1 }); const keys = Object.keys(by).filter(k2 => k2 !== '*');
+    for (const k2 of keys.filter(k3 => !k3.includes('|'))) lean(k2, out['*']);
+    for (const k2 of keys.filter(k3 => k3.includes('|'))) lean(k2, out[k2.split('|')[0]]);
     calib.skill = out;
+    // 2.7: lucky tasks never fail and run about twice as fast, so they get their own factors (the middle value of your lucky
+    // tasks: this skill's own from 3 on, else all skills together)
+    const mid = a => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    calib.lucky = {}; for (const [key, b] of Object.entries(lucky)) if (b.t.length >= 3) calib.lucky[key] = { n: b.t.length, t: clamp(mid(b.t), 0.1, 2.5), x: b.x.length ? clamp(mid(b.x), 0.4, 2.5) : 1 };
     // ---------- 2) walking speed ----------
     const ws = track.walks.slice(0, 120).map(w => w.act / w.raw).filter(x => x > 0.3 && x < 3).sort((a, b) => a - b);
     if (ws.length) {
       const med = ws[Math.floor(ws.length / 2)], w = ws.length / (ws.length + 5);
       calib.walk = { n: ws.length, ratio: med, f: ws.length >= 5 ? 1 / (1 + w * (med - 1)) : 1 };
     } else calib.walk = null;
-    calib.sig = JSON.stringify(Object.entries(out).filter(([, v]) => v.n >= 3).map(([k2, v]) => [k2, Math.round(v.t * 40), Math.round(v.x * 40)])) + '|' + (calib.walk ? Math.round(calib.walk.f * 40) : '');
+    calib.sig = JSON.stringify(Object.entries(out).filter(([, v]) => v.n >= 3).map(([k2, v]) => [k2, Math.round(v.t * 40), Math.round(v.x * 40)])) + '|' + Object.values(calib.lucky).map(v => Math.round(v.t * 40) + ',' + Math.round(v.x * 40)).join(';') + '|' + (calib.walk ? Math.round(calib.walk.f * 40) : '');
   }
-  function calibFor(s, tier) {
+  function calibFor(s, tier, lucky) {
     if (cfg.useCalib === false) return null;
+    if (lucky) { const L = calib.lucky || {}; if (L[s] || L['*']) return L[s] || L['*']; }
     const a = calib.skill[s + '|' + tier]; if (a && a.n >= 3) return a;
-    const b = calib.skill[s]; return b && b.n >= 3 ? b : null;
+    const b = calib.skill[s], all = calib.skill['*']; return b && b.n >= 3 ? b : all && all.n >= 10 ? all : null;
   }
   const walkFactor = () => (cfg.useWalkCalib !== false && calib.walk && calib.walk.n >= 5 ? calib.walk.f : 1);
 
@@ -3171,9 +3231,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   const foodOnly = f => Object.entries(f || {}).reduce((a, [id, q]) => a + (DATA && DATA.food[id] && DATA.food[id].kind === 'food' ? q : 0), 0);
   function foodPerKill(mob) {   // cooked food eaten per kill: this monster if measured, else your average over all monsters
     const mk = String(mob).toLowerCase(), st = mobStats[mk], f = food.byMob[mk];
-    if (st && st.kills >= 20 && f) return foodOnly(f) / st.kills;
+    if (allKills(st) >= 20 && f) return foodOnly(f) / allKills(st);
     let n = 0, kk = 0;
-    for (const [m, ff] of Object.entries(food.byMob)) { const s2 = mobStats[m]; if (s2 && s2.kills >= 5) { n += foodOnly(ff); kk += s2.kills; } }
+    for (const [m, ff] of Object.entries(food.byMob)) { const s2 = mobStats[m]; if (allKills(s2) >= 5) { n += foodOnly(ff); kk += allKills(s2); } }
     return kk >= 20 ? n / kk : null;
   }
   function buildSim(q, slots, skills, travel) {
@@ -3296,9 +3356,9 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
   // ---------- 7) level and unlock timeline ----------
   function rateFor(s) {   // XP per hour of work in this skill
     const row = skillRows(lastSkills || {}).find(r => r.s === s);
-    if (row && row.t > 300 && row.rate > 0) return { rate: row.rate, src: 'this session' };
+    if (row && !row.only && row.t > 300 && row.rate > 0) return { rate: row.rate, src: 'this session' };
     if (s === 'slay') return goalRate('slay');
-    const recent = track.tasks.filter(r => r.s === s && r.t > Date.now() - 14 * DAY);
+    const recent = track.tasks.filter(r => r.s === s && !r.lk && r.t > Date.now() - 14 * DAY);
     const a = recent.reduce((x, r) => x + r.act, 0), xx = recent.reduce((y, r) => y + r.xp, 0);
     if (a > 600 && xx > 0) return { rate: xx / a * 3600, src: 'your last 2 weeks' };
     const L = lastSkills && lastSkills[s] && lastSkills[s].lvl, b = L && bestAct(s, L);
@@ -3416,19 +3476,19 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
 
   // ---------- 10) reports ----------
   function sessionNow() {
-    return { start: sess.started, end: Date.now(), active: sum(sess.active), walking: sess.walkSecs || 0, idle: sess.idleSecs || 0, xp: sum(sess.gained), cred: { e: sess.credEarned || 0, s: sess.credSpent || 0 },
+    return { start: sess.started, end: Date.now(), active: sum(sess.active), walking: sess.walkSecs || 0, idle: sess.idleSecs || 0, xp: sum(sess.gained), lk: lkSum(), cred: { e: sess.credEarned || 0, s: sess.credSpent || 0 },
       levels: Object.entries(sess.lvlNow).filter(([s, l]) => sess.lvl0[s] && l > sess.lvl0[s]).map(([s, l]) => ({ s, from: sess.lvl0[s], to: l })) };
   }
   function weekAgg(from, to) {
     const es = [sessionNow(), ...log].filter(e => e.start >= from && e.start < to);
-    const a = { n: es.length, active: 0, walking: 0, idle: 0, xp: 0, ce: 0, cs: 0, levels: [] };
-    es.forEach(e => { a.active += e.active; a.walking += e.walking; a.idle += e.idle; a.xp += e.xp; a.ce += (e.cred && e.cred.e) || 0; a.cs += (e.cred && e.cred.s) || 0; a.levels.push(...(e.levels || [])); });
-    a.on = a.active + a.walking + a.idle; a.rate = a.active > 300 ? a.xp / a.active * 3600 : null;
+    const a = { n: es.length, active: 0, walking: 0, idle: 0, xp: 0, lk: { a: 0, x: 0 }, ce: 0, cs: 0, levels: [] };
+    es.forEach(e => { a.active += e.active; a.walking += e.walking; a.idle += e.idle; a.xp += e.xp; if (e.lk) { a.lk.a += e.lk.a; a.lk.x += e.lk.x; } a.ce += (e.cred && e.cred.e) || 0; a.cs += (e.cred && e.cred.s) || 0; a.levels.push(...(e.levels || [])); });
+    a.on = a.active + a.walking + a.idle; a.rate = a.active > 300 ? stdRate(a) : null;
     return a;
   }
   function taskTypes(from) {
     const g = {};
-    track.tasks.filter(r => r.t >= from).forEach(r => {
+    track.tasks.filter(r => r.t >= from && !r.lk).forEach(r => {
       const key = r.v === 'kill' ? `Kill ${r.w || '?'}` : `${cap(r.s)} T${r.tier ?? '?'}`;
       const b = g[key] || (g[key] = { key, s: r.s, n: 0, act: 0, xp: 0 }); b.n++; b.act += r.act; b.xp += r.xp;
     });
@@ -3462,7 +3522,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     // levels
     if (w.levels.length) html += `<div class="sec">Level-ups</div><div class="m">${w.levels.slice(0, 16).map(l => `${icon(l.s)}${cap(l.s)} ${l.from}→${l.to}`).join(' · ')}</div>`;
     // model accuracy this week
-    const wk = track.tasks.filter(r => r.t >= now - 7 * DAY && r.v !== 'kill' && r.pu);
+    const wk = track.tasks.filter(r => r.t >= now - 7 * DAY && r.v !== 'kill' && !r.lk && r.pu);
     if (wk.length >= 3) { const pt = wk.reduce((a, r) => a + r.pu * r.n, 0), at = wk.reduce((a, r) => a + r.act, 0), d = Math.round((at / pt - 1) * 100); html += `<div class="m" style="margin-top:8px">Your tasks took ${Math.abs(d)}% ${d >= 0 ? 'longer' : 'less time'} than the plain model predicted (${wk.length} tasks). ${cfg.useCalib !== false ? 'The plan corrects for this.' : 'Turn on corrections on the Model page to use it.'}</div>`; }
     html += creditHtml();
     return html;
@@ -3506,19 +3566,19 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       row('useWalkCalib', 'Use my measured walking speed', 'Adjust walking and bank trips by how long your walks really take') +
       row('exactXp', 'Use exact XP from the game files', 'When a task matches the game\'s activity list, use its real XP and level instead of the tier curve');
     // accuracy per skill
-    const sk = Object.entries(calib.skill).filter(([key]) => !key.includes('|')).sort((a, b) => b[1].n - a[1].n);
+    const sk = Object.entries(calib.skill).filter(([key]) => !key.includes('|') && key !== '*').sort((a, b) => b[1].n - a[1].n);
     html += '<div class="sec">How the model did (finished tasks)</div>';
     if (!sk.length) html += '<div class="m">Nothing measured yet. Every task that finishes while the Coach is watching gets compared with the prediction (3+ units and 45+ s of work).</div>';
     else {
       const pctTxt = v => (v === null || v === undefined ? '—' : `${v >= 1 ? '+' : '−'}${Math.abs(Math.round((v - 1) * 100))}%`);
       html += '<table><tr><th>Skill</th><th>Tasks</th><th>Time</th><th>XP</th><th>In use</th></tr>' + sk.map(([s2, c2]) => `<tr><td>${icon(s2)}${cap(s2)}</td><td>${c2.n}</td><td title="Actual time ÷ predicted">${pctTxt(c2.rawT)}</td><td title="Actual XP ÷ predicted">${pctTxt(c2.rawX)}</td><td>${c2.n >= 3 && cfg.useCalib !== false ? `×${c2.t.toFixed(2)} / ×${c2.x.toFixed(2)}` : '<span style="color:var(--l3)">not yet</span>'}</td></tr>`).join('') + '</table>';
-      html += '<div class="alt">Time +12% = tasks took 12% longer than predicted. "In use" = time and XP factors the plan applies (needs 3 tasks; leans toward ×1.00 until there are more). Tiers with 3+ tasks get their own factor.</div>';
+      html += '<div class="alt">Time +12% = tasks took 12% longer than predicted. "In use" = time and XP factors the plan applies (needs 3 tasks; leans toward your average over all skills until there are more). Tiers with 3+ tasks get their own factor.' + (calib.lucky && calib.lucky['*'] ? ` Lucky tasks aren't in this table: they have their own factors, time ×${calib.lucky['*'].t.toFixed(2)} and XP ×${calib.lucky['*'].x.toFixed(2)}, from your ${calib.lucky['*'].n} lucky tasks.` : '') + '</div>';
       const last = track.tasks.filter(r => r.v !== 'kill').slice(0, 5);
       if (last.length) html += '<div class="m" style="margin-top:6px"><b style="color:var(--l1)">Latest</b></div>' + last.map(r => `<div class="m">${icon(r.s)} ${cap(r.s)} T${r.tier ?? '?'} ×${r.n}: ${dur(r.act)} (predicted ${dur(r.pu * r.n)}) · ${k(r.xp)} XP (predicted ${k(r.xu * r.n)})</div>`).join('');
     }
     // 1.19: XP per working hour by tier, from tasks you actually finished (all skilling skills together)
     const byT = {};
-    track.tasks.filter(r => r.v !== 'kill' && typeof r.tier === 'number' && r.act > 0).forEach(r => { const b = byT[r.tier] || (byT[r.tier] = { n: 0, act: 0, xp: 0, pt: 0, px: 0 }); b.n++; b.act += r.act; b.xp += r.xp; if (r.pu && r.xu) { b.pt += r.pu * r.n; b.px += r.xu * r.n; } });
+    track.tasks.filter(r => r.v !== 'kill' && !r.lk && typeof r.tier === 'number' && r.act > 0).forEach(r => { const b = byT[r.tier] || (byT[r.tier] = { n: 0, act: 0, xp: 0, pt: 0, px: 0 }); b.n++; b.act += r.act; b.xp += r.xp; if (r.pu && r.xu) { b.pt += r.pu * r.n; b.px += r.xu * r.n; } });
     const tiers = Object.keys(byT).map(Number).sort((a, b) => a - b);
     if (tiers.length) {
       html += '<div class="sec">XP per working hour by tier (your finished tasks)</div><table><tr><th>Tier</th><th>Tasks</th><th>Actual</th><th>Model</th></tr>' +
@@ -3669,7 +3729,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     return { n: l.length, raw: f, f: clamp(1 + l.length / (l.length + 8) * (f - 1), 0.3, 1.5) };
   }
   function resultsHtml() {
-    const T = track.tasks.filter(r => r.act > 0), grp = v => { const l = T.filter(r => r.cp === v), a = sum(l.map(r => r.act)); return { n: l.length, r: a ? sum(l.map(r => r.xp)) / a * 3600 : null }; };
+    const T = track.tasks.filter(r => r.act > 0 && !r.lk), grp = v => { const l = T.filter(r => r.cp === v), a = sum(l.map(r => r.act)); return { n: l.length, r: a ? sum(l.map(r => r.xp)) / a * 3600 : null }; };
     const c = grp(1), m = grp(0), pr = T.filter(r => r.cp === 1 && r.pu && r.xu), good = pr.filter(r => r.xp / r.act >= 0.9 * r.xu / r.pu).length, rr = tipLog.filter(x => x.k === 'reroll'), tr = rerollTrust(), tl = tipLog.filter(x => x.k === 'tool');
     const row = (a, b, tip) => `<tr title="${esc(tip || '')}"><td>${a}</td><td><b>${b}</b></td></tr>`;
     if (!c.n && !m.n && !rr.length && !tl.length) return '<div class="m">Nothing measured yet. This fills in as you finish tasks, on any connected device.</div>';
@@ -4496,7 +4556,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const scrollCount = dsc !== null ? dsc + (curP && curP.verb === 'bard' ? 1 : 0) : (curP && curP.verb === 'bard' ? 1 : curP && curP.verb === 'discover' ? 0 : (cfg.scrollHeld ? 1 : 0));
     const hasScroll = scrollCount > 0;
     const lvSig = Object.fromEntries(Object.entries(skills).map(([s, v]) => [s, v.lvl]));
-    const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => m.kills >= 10).map(([n, m]) => [n, Math.round(m.secs / m.kills)]));
+    const mobSig = Object.fromEntries(Object.entries(mobStats).filter(([, m]) => allKills(m) >= 10).map(([n, m]) => [n, Math.round(m.secs / Math.max(1, m.kills)), m.lk ? Math.round(m.lk.secs / Math.max(1, m.lk.kills)) : 0]).map(([n, a, b]) => [n, a + '/' + b]));
     const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quests || []).map(e => e.k + e.n + (e.future ? 'f' : '')).join(',') + (o.col ? o.col.have : '')).join('')).sort(), start.name, JSON.stringify(questPtrFor(q)), lvSig, mobSig,
       cfg.questFocus || '', cfg.questFocusBoost,
       cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, scrolls ? JSON.stringify(scrolls.held) : '', cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
@@ -4507,7 +4567,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       gameF = {};
       if (dash.queue && Date.now() - dash.t < 6 * 3600e3) {
         const smp = {};
-        [q.current, ...q.slots.flat()].filter(o => o && o.selected).forEach(o => {
+        [q.current, ...q.slots.flat()].filter(o => o && o.selected && !o.lucky).forEach(o => {
           const p = parseName(o.name); if (!p) return;
           const g = dash.queue[`${p.verb}|${p.what.toLowerCase()}|${p.qty}`]; if (!g) return;
           const po = toPlanOption(o, skills, travel, false, true); if (!po) return;
@@ -4618,6 +4678,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     luckySeen = (await store.load('swLucky')) || {}; extSeen = (await store.load('swExt')) || {};
     owned = (await store.load('swOwned')) || {}; colOff = (await store.load('swColOff')) || {}; tipLog = (await store.load('swTips')) || [];
     cloud = { ...cloud, ...((await store.load('swCloud')) || {}) }; cfgSig = JSON.stringify(sharedCfg());
+    try { splitLucky(); } catch (e) { /* ignore */ }
     computeCalib();
     if (fixBankRead) { bank.items = {}; bank.equipped = {}; bank.start = null; store.saveBank(); }   // 1.7 could count icons that weren't in the bank
     let old = await store.load('swSession');
