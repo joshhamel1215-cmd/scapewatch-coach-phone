@@ -162,8 +162,13 @@
         return use / n;
       };
       if (S && cfg.scr.cur) useScr(cfg.scr.cur.skill, cfg.scr.cur.scT, cfg.scr.cur.scN);
+      // 2.6: with cfg.scrollMax or more scrolls held, another Bard is worth nothing, and every useful Discover goes before
+      // it however long the walk is (inv counts the pairs that are the wrong way round). Once the Discovers before it have
+      // brought the pile under the limit, Bard counts again. Bard for the quest step you're on is left alone.
+      const sMax = cfg.scrollMax > 0 ? cfg.scrollMax : Infinity, pile = () => (S ? Object.values(S.held).reduce((a, x) => a + x, 0) : held);
+      const full = new Set(); let inv = 0, early = 0;
       for (const v of order) {
-        const o = flat[v];
+        const o = flat[v], over = o.skill === 'bard' && pile() >= sMax - 1e-6;
         let mf = 1, sim = false;
         if (stock && o.matIn && o.matIn.id && o.matIn.id in stock) {
           sim = true;
@@ -189,6 +194,8 @@
           const cur = ptr[o.qk] !== undefined ? ptr[o.qk] : (o.qFuture ? null : o.qn);
           if (cur !== null && o.qn === cur) { qOk = true; ptr[o.qk] = o.qn + 1; } else qDead.add(v);
         }
+        if (over) { bad.add(v); full.add(v); if (!qOk) early++; }
+        else if (o.skill === 'discover' && !bad.has(v)) inv += early;
         work += o.secs + o.bankSecs; xp += xpU; sl += o.slayXp;
         // running out of food mid-fight: count only a quarter of that kill task (you'd have to stop and restock)
         if (!bad.has(v)) wx += (wxU !== null ? wxU : valOf(o)) * sf * (foodOut.has(v) ? 0.25 : 1);
@@ -196,7 +203,7 @@
         if (!o.low && (o.lucky || (o.qk ? qOk && !o.qOff : o.quest))) fl++;   // 1.22.1: quests outside Quest focus don't count as kept picks
       }
       const tot = work + cost; let late = 0; if (S) order.forEach((v, i) => { if (bad.has(v)) late += 0.01 * (order.length - 1 - i) / order.length; });
-      return { order, cost, bad, qDead, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 * (1 - Math.min(0.05, late)) + lump, xph: (xp + sl) / tot * 3600 };
+      return { order, cost, bad, full, inv, qDead, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 * (1 - Math.min(0.05, late)) + lump, xph: (xp + sl) / tot * 3600 };
     };
     const evaluate = pk => {
       const idx = pk.map((k, i) => optIds[i][k]);
@@ -213,7 +220,8 @@
           if (a === b) continue;
           const o2 = ord.slice(); const [x] = o2.splice(a, 1); o2.splice(b, 0, x);
           const sc = scoreOrder(o2, idx);
-          if (sc.score > (imp ? imp.score : best.score) + 1e-6) imp = sc;
+          const than = imp || best;
+          if (sc.inv < than.inv || (sc.inv === than.inv && sc.score > than.score + 1e-6)) imp = sc;
         }
         if (!imp) break;
         best = imp;
@@ -222,7 +230,7 @@
       // one-time rewards (a quest's reward share) are added once, not spread over the queue's time,
       // so they decide whether to take the quest pick without making short, low-XP picks look better elsewhere
       const byOpt = m => new Map([...m].map(([v, x]) => [flat[v], x]));
-      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]),
+      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), scrollFull: [...b.full].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]),
         short: byOpt(b.short), fed: byOpt(b.fed), foodOut: byOpt(b.foodOut), foodEnd: b.foodEnd, foodLow: b.foodLow,
         walk: b.cost, work: b.work, xp: b.xp, slay: b.sl, flags: b.fl, lump: b.lump, score: b.score, xph: b.xph };
     };

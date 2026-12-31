@@ -1,0 +1,26 @@
+// 2.6: from cfg.scrollMax (12) scrolls, Discover goes before Bard whatever the walk. node scrollmax.js [planner.js or coach.full.js]
+const fs = require('fs'), path = require('path');
+let code = fs.readFileSync(process.argv[2] || path.join(__dirname, '../planner.js'), 'utf8');
+const a = code.indexOf('// ===== planner.js ====='); if (a >= 0) code = code.slice(a, code.indexOf('// ===== content.js ====='));
+const g = {}; new Function('window', 'globalThis', code)(g, g); const P = g.SWPlanner;
+let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? 'ok   ' : 'FAIL ') + m); };
+const N = (name, x) => ({ name, x }), here = N('here', 0), near = N('stage', 5), far = N('ruins', 900);
+const T = (p, q) => Math.abs(p.x - q.x), travel = { T, speed: 1 };
+const mk = (skill, node, o = {}) => ({ skill, node, secs: 600, xp: 9000, slayXp: 0, bankSecs: 0, qty: 200, scT: 7, scN: skill === 'bard' ? 6 : skill === 'discover' ? 12 : 0, ...o });
+const cfg = (n, o = {}) => ({ slayWeight: 1, keepFlaggedPct: 10, scrollMax: 12, discoverNeedsScroll: true, scrollCount: n, scr: { held: { 7: n }, left: { 7: n * 4 }, cap: 30, cur: null }, ...o });
+const run = (slots, c) => P.plan(slots, here, travel, c).chosen, seq = r => r.order.map(o => o.skill[0]).join('');
+const q = () => [[mk('bard', near)], [mk('bard', near)], [mk('discover', far)]];
+let r = run(q(), cfg(14)); ok(seq(r)[0] === 'd', '14 scrolls, Discover 15 min away: Discover first: ' + seq(r));
+r = run(q(), cfg(12)); ok(seq(r)[0] === 'd', '12 scrolls: same: ' + seq(r)); ok(r.scrollFull.length === 1, 'the 1st Bard counts again (9 left), the 2nd is over the limit again');
+r = run(q(), cfg(11)); ok(seq(r) === 'bdb', '11 scrolls: one Bard goes over, so Discover slides in before the next: ' + seq(r));
+r = run(q(), cfg(3, { scr: { held: { 7: 0 }, left: {}, cap: 30, cur: null } })); ok(seq(r) === 'bbd', 'few scrolls: shortest walk, as before: ' + seq(r));
+r = run(q(), cfg(14, { scrollMax: 0 })); ok(seq(r) === 'bbd', 'rule off: as before: ' + seq(r));
+r = run([...q(), [mk('discover', far)], [mk('mine', near)]], cfg(25)); ok(r.order.findIndex(o => o.skill === 'bard') > r.order.map(o => o.skill).lastIndexOf('discover'), '25 scrolls: both Discovers before both Bards: ' + seq(r)); ok(r.scrollFull.length === 2, 'and both Bards still marked as too many');
+r = run([[mk('bard', near), mk('discover', far)]], cfg(14)); ok(seq(r) === 'd', 'one row with both: picks Discover');
+r = run([[mk('bard', near), mk('mine', far)]], cfg(14)); ok(seq(r) === 'm', 'one row Bard or Mine: picks Mine');
+r = run([[mk('bard', near, { lucky: true })], [mk('discover', far)]], cfg(14)); ok(seq(r) === 'db', 'lucky Bard waits too');
+r = run(q(), cfg(14, { scr: null })); ok(seq(r)[0] === 'd', 'only the Dashboard count known: ' + seq(r));
+r = run([[mk('bard', near)], [mk('bard', near)], [mk('discover', far, { scT: 1 })]], cfg(14)); ok(seq(r).length === 3 && r.order.length === 3, 'Discover too low for the scrolls: still a plan: ' + seq(r));
+const big = []; for (let i = 0; i < 9; i++) big.push(i % 3 ? [mk('bard', near), mk('mine', near, { xp: 5000 }), mk('fish', far)] : [mk('bard', near, { lucky: i === 3 }), mk('discover', far)]);
+const t0 = Date.now(); r = run(big, cfg(30)); const s = seq(r); ok(!/b.*d/.test(s), `9 rows: no Bard before a Discover: ${s} (${Date.now() - t0} ms)`);
+console.log(pass, 'passed,', fail, 'failed'); process.exit(fail ? 1 : 0);

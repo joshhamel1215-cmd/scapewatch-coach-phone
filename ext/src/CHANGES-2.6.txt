@@ -1,0 +1,5 @@
+SCAPEWATCH COACH 2.6.0 (2026-12-30), computers and phone
+- Discover before Bard: from 12 scrolls held (cfg.scrollMax, gear settings, 0 = off) a Bard task is worth nothing in the plan,
+  and every Discover that can use your scrolls runs before it, however long the walk. The scroll count is followed through the
+  queue, so Bard counts again once Discover has brought it under 12. Bard for the quest step you're on keeps its place.
+- Test: tests/scrollmax.js (planner.js or coach.full.js).

@@ -60,7 +60,7 @@ const chrome = (function () {
     storage: { local, sync, onChanged: { addListener() {} } },
     runtime: {
       lastError: undefined,
-      getManifest: () => ({ version: '2.5.1-phone' }),
+      getManifest: () => ({ version: '2.6.0-phone' }),
       onMessage: { addListener() {} },
       sendMessage(msg, cb) {
         if (msg && msg.type === 'swc-cloud') { swcCloud(msg).then(r => cb && cb(r)); return; }
@@ -249,8 +249,13 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         return use / n;
       };
       if (S && cfg.scr.cur) useScr(cfg.scr.cur.skill, cfg.scr.cur.scT, cfg.scr.cur.scN);
+      // 2.6: with cfg.scrollMax or more scrolls held, another Bard is worth nothing, and every useful Discover goes before
+      // it however long the walk is (inv counts the pairs that are the wrong way round). Once the Discovers before it have
+      // brought the pile under the limit, Bard counts again. Bard for the quest step you're on is left alone.
+      const sMax = cfg.scrollMax > 0 ? cfg.scrollMax : Infinity, pile = () => (S ? Object.values(S.held).reduce((a, x) => a + x, 0) : held);
+      const full = new Set(); let inv = 0, early = 0;
       for (const v of order) {
-        const o = flat[v];
+        const o = flat[v], over = o.skill === 'bard' && pile() >= sMax - 1e-6;
         let mf = 1, sim = false;
         if (stock && o.matIn && o.matIn.id && o.matIn.id in stock) {
           sim = true;
@@ -283,6 +288,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           }
           if (hits.length) { qOk = true; qHit.set(v, hits); for (const e of hits) lump += e.lump || 0; } else qDead.add(v);
         }
+        if (over) { bad.add(v); full.add(v); if (!qOk) early++; }
+        else if (o.skill === 'discover' && !bad.has(v)) inv += early;
         work += o.secs + o.bankSecs; xp += xpU; sl += o.slayXp;
         // running out of food mid-fight: count only a quarter of that kill task (you'd have to stop and restock)
         if (!bad.has(v)) wx += (wxU !== null ? wxU : valOf(o)) * sf * (foodOut.has(v) ? 0.25 : 1);
@@ -291,7 +298,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       let qFix = 0;   // a step that would pay if its task ran later in this order
       for (const v of order) if (flat[v].qs) for (const e of flat[v].qs) if (!e.off && ptr[e.k] === e.n && !(qHit.get(v) || []).some(h => h.k === e.k)) qFix++;
       const tot = work + cost; let late = 0; if (S) order.forEach((v, i) => { if (bad.has(v)) late += 0.01 * (order.length - 1 - i) / order.length; });
-      return { order, cost, bad, qDead, qHit, qFix, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 * (1 - Math.min(0.05, late)) + lump, xph: (xp + sl) / tot * 3600 };
+      return { order, cost, bad, full, inv, qDead, qHit, qFix, short, fed, foodOut, foodEnd: food, foodLow, fix: shortFix + foodFix, work, xp, sl, fl, lump, score: wx / tot * 3600 * (1 - Math.min(0.05, late)) + lump, xph: (xp + sl) / tot * 3600 };
     };
     const evaluate = pk => {
       const idx = pk.map((k, i) => optIds[i][k]);
@@ -308,7 +315,8 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
           if (a === b) continue;
           const o2 = ord.slice(); const [x] = o2.splice(a, 1); o2.splice(b, 0, x);
           const sc = scoreOrder(o2, idx);
-          if (sc.score > (imp ? imp.score : best.score) + 1e-6) imp = sc;
+          const than = imp || best;
+          if (sc.inv < than.inv || (sc.inv === than.inv && sc.score > than.score + 1e-6)) imp = sc;
         }
         if (!imp) break;
         best = imp;
@@ -317,7 +325,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       // one-time rewards (a quest's reward share) are added once, not spread over the queue's time,
       // so they decide whether to take the quest pick without making short, low-XP picks look better elsewhere
       const byOpt = m => new Map([...m].map(([v, x]) => [flat[v], x]));
-      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]), questHit: byOpt(b.qHit),
+      return { pk, order: b.order.map(v => flat[v]), wasted: [...b.bad].map(v => flat[v]), scrollFull: [...b.full].map(v => flat[v]), questDead: [...b.qDead].map(v => flat[v]), questHit: byOpt(b.qHit),
         short: byOpt(b.short), fed: byOpt(b.fed), foodOut: byOpt(b.foodOut), foodEnd: b.foodEnd, foodLow: b.foodLow,
         walk: b.cost, work: b.work, xp: b.xp, slay: b.sl, flags: b.fl, lump: b.lump, score: b.score, xph: b.xph };
     };
@@ -396,7 +404,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     collectionValue: 300, invSlots: 36, showSummary: true, locks: {}, combat: true, followClicks: true, showBankTags: true, sidecar: true, foodMin: 100, restockBoost: 1.5, dropsTier: 'Feeble', dropsMob: null, dropsMissing: false, showHud: true, hudMode: MOBILE ? 'top' : 'queue', hudPos: null,
     notify: true, sound: true, collapsed: false, showSettings: false, secPerHp: 0.65, pos: null,
     size: null, textScale: 100, hudScale: 1, goals: [], lowFood: 10, runwayWarnMin: 5, creditValue: 50, lvSeen: {}, unlocked: [], qAll: false,
-    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true,
+    useCalib: true, useWalkCalib: true, exactXp: true, unlockNudge: true, creditReserve: 25, statsTab: 'report', bankEnd: 'auto', slayPair: [], pairBoost: 25, luckyTiers: 3, luckyMinTier: 4, tierFocus: 5, focusTierFocus: 15, discoverNeedsScroll: true, scrollMax: 12,
     phoneTopic: '', phoneHook: '', phoneFix: true, phoneLow: true, phoneIdle: true, phoneLuck: true, phoneDrop: true, phoneExt: true, hideOnApps: true, hidePanelOnApps: true, fixMin: 2, tabTitle: true, showWhy: true, questFocus: null, questFocusBoost: 30 };   // 1.22 (questFocus 1.22.1)
   let cfg = { ...DEFAULTS };
   let DATA = null;
@@ -2696,7 +2704,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         (o.paired ? `<span class="tag pair" title="${esc(`One of your Slay pair — counts +${cfg.pairBoost || 0}% (Mobs tab)`)}">Pair</span>` : '') +
         (rerollFor(o.rowSig) ? `<span class="tag rrt ${(rerollShade(o.rowSig) || {}).cls || ''}" title="${esc(`${(rerollShade(o.rowSig) || {}).name || 'Reroll'}. Rerolling this row is worth it: ~${k(rerollVerdict(rerollFor(o.rowSig)).extra)} XP over this queue. Details under Reroll advisor.`)}">Reroll</span>` : '');
       const nt = o.matShort && o.simShort !== undefined ? (o.simShort ? o.simNote : '') : o.simShort ? o.simNote : o.note;
-      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : 'Your scrolls are nearly full: Discover first or reroll') : ''].filter(Boolean);
+      const warn = [nt, o.simFood > 0 ? `Food runs out during this task (~${Math.ceil(o.simFood)} short) — do a Cook task first` : '', wasted ? (o.skill === 'discover' ? 'No treasure scroll held — Discover has nothing to dig up. Run a Bard task first or reroll' : (chosen.scrollFull || []).includes(o) ? `You have ${cfg.scrollMax} or more scrolls: Discover first or reroll` : 'Your scrolls are nearly full: Discover first or reroll') : ''].filter(Boolean);
       // the slot's options side by side: walk to the nearest bank and value per hour, so the choice is easy
       const slot = (lastSlots && lastSlots.find(sl => sl.includes(o))) || [o];
       const cells = slot.map(x => {
@@ -3800,7 +3808,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const T = bt.length ? Number(bt[0][0]) : lvT, br = bardRate(T), sr = stepRate(), avg = [...Array(scTop(T) + 1).keys()].reduce((a, t) => a + scSteps(t), 0) / (scTop(T) + 1);
     const cap2 = scCap(), room = scrolls ? [...Array(scTop(T) + 1).keys()].reduce((a, t) => a + Math.max(0, cap2 - (scrolls.held[t] || 0)), 0) : null, max = cap2 * (scTop(T) + 1);
     let h = '<div class="sec">Scrolls: Bard and Discover</div>';
-    if (scrolls) h += `<div class="m">You hold <b>${scrolls.n}</b> scroll${scrolls.n === 1 ? '' : 's'} with <b>${scrolls.steps}</b> steps left, room for ${room} more. ${!scrolls.n ? 'Do a <b>Bard</b> task next.' : room < max * 0.25 ? 'Nearly full: do <b>Discover</b> next.' : `That's about ${Math.round(scrolls.steps / sr)} Discover actions' worth.`}</div>`;
+    if (scrolls) h += `<div class="m">You hold <b>${scrolls.n}</b> scroll${scrolls.n === 1 ? '' : 's'} with <b>${scrolls.steps}</b> steps left, room for ${room} more. ${!scrolls.n ? 'Do a <b>Bard</b> task next.' : cfg.scrollMax > 0 && scrolls.n >= cfg.scrollMax ? 'Plenty: do <b>Discover</b> before any more Bard.' : room < max * 0.25 ? 'Nearly full: do <b>Discover</b> next.' : `That's about ${Math.round(scrolls.steps / sr)} Discover actions' worth.`}</div>`;
     else h += '<div class="m">Open your bank once so the Coach can count your scrolls.</div>';
     h += '<table>' + bt.map(([t, b]) => row(`Bard T${t}: actions per scroll (${Math.round(b.n)} measured)`, b.got ? per(b.got / b.n) : 'none yet')).join('') + (bt.length ? '' : row(`Bard T${T}: actions per scroll (game odds)`, per(br)));
     h += row(st.disc.n >= 20 ? `Discover: actions per step (${Math.round(st.disc.n)} measured)` : 'Discover: actions per step (game odds)', st.disc.n >= 20 ? (st.disc.steps ? per(st.disc.steps / st.disc.n) : 'none yet') : per(sr));
@@ -3928,6 +3936,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
         <label>Tier focus: each tier under your best counts this % less (0 = off)</label><input type="number" step="1" min="0" max="25" id="tfc" value="${cfg.tierFocus ?? 5}">
         <label>Focus skills: each tier under your best counts this % less (0 = same as above)</label><input type="number" step="5" min="0" max="40" id="ftf" value="${cfg.focusTierFocus ?? 15}">
         <label>Discover only counts when you hold a treasure scroll</label><input type="checkbox" id="dns" ${cfg.discoverNeedsScroll !== false ? 'checked' : ''}>
+        <label>Discover before Bard from this many scrolls (0 = off)</label><input type="number" step="1" min="0" max="99" id="smx" value="${cfg.scrollMax}">
         <label>Always pick lucky tasks at this tier or higher (0 = use the rule below)</label><input type="number" step="1" min="0" max="10" id="lmt" value="${cfg.luckyMinTier ?? 4}">
         <label>Always pick lucky tasks within this many tiers of your best (0 = off)</label><input type="number" step="1" min="0" max="10" id="lkt" value="${cfg.luckyTiers ?? 3}">
         <label>Keep this many credits in reserve</label><input type="number" step="5" min="0" max="5000" id="crs" value="${cfg.creditReserve || 0}">
@@ -3967,6 +3976,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       bind('tfc', 'tierFocus', el => Math.max(0, Math.min(25, Number(el.value) || 0)));
       bind('ftf', 'focusTierFocus', el => Math.max(0, Math.min(40, Number(el.value) || 0)));
       bind('dns', 'discoverNeedsScroll', el => el.checked);
+      bind('smx', 'scrollMax', el => Math.max(0, Math.round(Number(el.value) || 0)));
       bind('lmt', 'luckyMinTier', el => Math.max(0, Math.min(10, Math.round(Number(el.value) || 0))));
       bind('lkt', 'luckyTiers', el => Math.max(0, Math.min(10, Math.round(Number(el.value) || 0))));
       bind('nt', 'notify', el => el.checked);
@@ -4490,7 +4500,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
     const sig = JSON.stringify([q.slots.map(s => s[0].rowSig + '#' + s.map(o => (o.quests || []).map(e => e.k + e.n + (e.future ? 'f' : '')).join(',') + (o.col ? o.col.have : '')).join('')).sort(), start.name, JSON.stringify(questPtrFor(q)), lvSig, mobSig,
       cfg.questFocus || '', cfg.questFocusBoost,
       cfg.slayWeight, (cfg.focusSet || []).join(','), cfg.focusWeight, cfg.nonFocusWeight, cfg.collectionValue, cfg.keepFlaggedPct, cfg.speedPct, Math.round(cfg.secPerHp * 20), cfg.combat !== false, scrollCount, scrolls ? JSON.stringify(scrolls.held) : '', cfg.invSlots, (dash.queue ? Object.entries(dash.queue).filter(([, v]) => v.out).map(([q2]) => q2).join(',') : ''), JSON.stringify(cfg.locks || {}), (() => { const f = bankFoodTotal(); return f === null ? null : f < cfg.foodMin; })(),
-      (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
+      (cfg.slayPair || []).join('+'), cfg.pairBoost, cfg.focusTierFocus, cfg.discoverNeedsScroll !== false, cfg.scrollMax, cfg.tierFocus, cfg.useCalib !== false, cfg.useWalkCalib !== false, cfg.exactXp !== false, calib.sig, cfg.unlockNudge !== false ? [...nearUnlock].sort().join(',') : '', bank.t ? Math.floor(bank.t / 300000) : 0, Math.round((bankFoodTotal() || 0) / 25), (() => { const b = bankModel(); return [b.end, b.proc]; })(), q.slots.filter(sl => sl[0].parked).map(sl => sl[0].rowSig).sort().join('|'), cfg.parking !== false, cfg.luckyMinTier, cfg.gameNumbers !== false, dash.queue ? Object.entries(dash.queue).map(([k2, v]) => k2 + ':' + (v.secs || 0) + ':' + (v.xp || 0)).sort().join(',') : '']);
     if (sig !== lastQueueSig) {
       const prevRows = lastQueueSig ? JSON.parse(lastQueueSig)[0] : null;
       lastQueueSig = sig;
@@ -4537,7 +4547,7 @@ var SW_QUESTS = [["longha_trade_route","The Longha Trade Route",{"discover":1,"b
       });
       const sim = buildSim(q, slots, skills, travel);
       const planSlots = mkPlanSlots();
-      const pcfg = { slayWeight: cfg.slayWeight, keepFlaggedPct: cfg.keepFlaggedPct, hasScroll, scrollCount, scr: scPlan(q.current), questPtr, discoverNeedsScroll: cfg.discoverNeedsScroll !== false, stock: sim.stock, food: sim.food };
+      const pcfg = { slayWeight: cfg.slayWeight, keepFlaggedPct: cfg.keepFlaggedPct, hasScroll, scrollCount, scr: scPlan(q.current), questPtr, discoverNeedsScroll: cfg.discoverNeedsScroll !== false, scrollMax: cfg.scrollMax, stock: sim.stock, food: sim.food };
       const r = P.plan(planSlots, start, travel, pcfg);
       lastSlots = slots;
       lastPlan = r ? { ...r, travel, start, vigor, pcfg } : null;
